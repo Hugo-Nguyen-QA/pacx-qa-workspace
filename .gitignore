@@ -1,0 +1,7 @@
+# runtime state (per machine)
+state/
+gates/
+logs/
+.generated/
+# personal AI overrides
+config/ai.local.json

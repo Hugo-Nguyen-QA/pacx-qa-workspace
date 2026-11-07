@@ -1,0 +1,102 @@
+{
+  "_comment": "AI module config. providers = CLIs the bot can drive. profiles = ready-made assignment sets. assign = per job kind, a spec or a fallback chain (array). Spec forms: 'claude:opus' | 'opus' (= claude:opus) | 'gemini:pro'. Personal overrides go to config/ai.local.json (written by `bot ai set`), never edit this file for experiments. Kinds without an entry use claude:sonnet.",
+  "providers": {
+    "claude": {
+      "type": "claude",
+      "bin": "claude",
+      "canWrite": true,
+      "canBrowser": true,
+      "models": ["opus", "sonnet", "haiku"],
+      "defaultModel": "sonnet"
+    },
+    "gemini": {
+      "type": "gemini",
+      "bin": "gemini",
+      "canWrite": false,
+      "canBrowser": false,
+      "defaultModel": "pro",
+      "approvalMode": "plan",
+      "extraArgs": ["--skip-trust"]
+    }
+  },
+  "defaultProfile": "claude",
+  "profiles": {
+    "claude": {
+      "_comment": "CLAUDE.md section 16 token economy: opus only for source reading and case design, sonnet for the rest.",
+      "assign": {
+        "scan": "claude:sonnet",
+        "plan": "claude:opus",
+        "analyzeWorker": "claude:opus",
+        "analyzeMerge": "claude:opus",
+        "casesWorker": "claude:opus",
+        "casesMerge": "claude:opus",
+        "reviewCases": "claude:sonnet",
+        "sheet": "claude:sonnet",
+        "execute": "claude:sonnet",
+        "reviewResults": "claude:sonnet",
+        "bug": "claude:sonnet",
+        "audit": "claude:sonnet",
+        "retestPlan": "claude:opus",
+        "stateMerge": "claude:sonnet"
+      }
+    },
+    "hybrid": {
+      "_comment": "Gemini drafts the read-only per-module/per-partition work and reviews independently (a second model is a truly independent reviewer); Claude merges, drives the browser and verifies. Each gemini job falls back to claude if gemini is missing or fails.",
+      "assign": {
+        "scan": "claude:sonnet",
+        "plan": "claude:opus",
+        "analyzeWorker": ["gemini:pro", "claude:opus"],
+        "analyzeMerge": "claude:opus",
+        "casesWorker": ["gemini:pro", "claude:opus"],
+        "casesMerge": "claude:opus",
+        "reviewCases": ["gemini:pro", "claude:sonnet"],
+        "sheet": "claude:sonnet",
+        "execute": "claude:sonnet",
+        "reviewResults": ["gemini:pro", "claude:sonnet"],
+        "bug": ["gemini:flash", "claude:sonnet"],
+        "audit": ["gemini:pro", "claude:sonnet"],
+        "retestPlan": "claude:opus",
+        "stateMerge": "claude:sonnet"
+      }
+    },
+    "gemini-max": {
+      "_comment": "Everything Gemini is allowed to do (single-file read-only jobs) runs on Gemini. Browser, merge and multi-file jobs stay on Claude.",
+      "assign": {
+        "scan": "claude:sonnet",
+        "plan": "claude:opus",
+        "analyzeWorker": ["gemini:pro", "claude:opus"],
+        "analyzeMerge": "claude:opus",
+        "casesWorker": ["gemini:pro", "claude:opus"],
+        "casesMerge": "claude:sonnet",
+        "reviewCases": ["gemini:pro", "claude:sonnet"],
+        "sheet": "claude:sonnet",
+        "execute": "claude:sonnet",
+        "reviewResults": ["gemini:pro", "claude:sonnet"],
+        "bug": ["gemini:flash", "claude:sonnet"],
+        "audit": ["gemini:pro", "claude:sonnet"],
+        "retestPlan": "claude:sonnet",
+        "stateMerge": "claude:sonnet"
+      }
+    },
+    "cheap": {
+      "_comment": "Lowest cost: sonnet and haiku only. Use for re-runs and drafts, not for first case design.",
+      "assign": {
+        "scan": "claude:haiku",
+        "plan": "claude:sonnet",
+        "analyzeWorker": "claude:sonnet",
+        "analyzeMerge": "claude:sonnet",
+        "casesWorker": "claude:sonnet",
+        "casesMerge": "claude:sonnet",
+        "reviewCases": "claude:sonnet",
+        "sheet": "claude:sonnet",
+        "execute": "claude:sonnet",
+        "reviewResults": "claude:sonnet",
+        "bug": "claude:haiku",
+        "audit": "claude:sonnet",
+        "retestPlan": "claude:sonnet",
+        "stateMerge": "claude:haiku"
+      }
+    }
+  },
+  "geminiAllowedKinds": ["analyzeWorker", "casesWorker", "reviewCases", "reviewResults", "bug", "audit"]
+}

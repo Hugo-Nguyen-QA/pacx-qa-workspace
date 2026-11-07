@@ -1,0 +1,28 @@
+{
+  "permissions": {
+    "allow": [
+      "Read(**)",
+      "Write(outputs/**)",
+      "Edit(outputs/**)",
+      "Write(project/test-cases/**)",
+      "Edit(project/test-cases/**)",
+      "Write(project/knowledge/**)",
+      "Edit(project/knowledge/**)",
+      "Edit(config/human-decisions.md)",
+      "Bash(node tools/check-workspace.js)",
+      "Bash(node tools/check-evidence.js:*)",
+      "Bash(node tools/save-evidence.js:*)",
+      "Bash(date:*)"
+    ],
+    "deny": [
+      "Write(project/source/**)",
+      "Write(project/templates/**)",
+      "Write(project/docs/approved/**)",
+      "Write(config/links.md)",
+      "Write(config/staging-matrix.md)",
+      "Write(.claude/**)",
+      "Write(**/.env)",
+      "Write(**/.env.*)"
+    ]
+  }
+}

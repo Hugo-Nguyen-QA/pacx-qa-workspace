@@ -1,0 +1,46 @@
+{
+  "pacxRoot": "S:\\JOB\\PACX\\PACX",
+  "defaultSite": "SG",
+  "maxParallelSessions": 4,
+  "browserSlots": 1,
+  "maxWorkersPerTask": 6,
+  "pollSeconds": 3,
+  "pacxLockStaleMinutes": 30,
+  "pacxLockWaitMinutes": 20,
+  "sessionSettings": "config/session-settings.json",
+  "authBot": {
+    "root": "S:\\pacx-auth-bot",
+    "cli": "dist/cli.js",
+    "smokeFlows": "login,register-individual,register-corporate,purchase"
+  },
+  "watch": {
+    "intervalMinutes": 30,
+    "days": [1, 2, 3, 4, 5],
+    "startHour": 8,
+    "endHour": 18,
+    "utcOffsetHours": 7
+  },
+  "timeoutMinutes": {
+    "scan": 20,
+    "plan": 20,
+    "analyzeWorker": 40,
+    "analyzeMerge": 30,
+    "casesWorker": 40,
+    "casesMerge": 30,
+    "reviewCases": 20,
+    "sheet": 45,
+    "execute": 150,
+    "reviewResults": 20,
+    "authSmoke": 30,
+    "bug": 25,
+    "audit": 30,
+    "retestPlan": 30,
+    "stateMerge": 20
+  },
+  "casePartitions": [
+    { "key": "valid", "title": "Preconditions and valid/accepted conditions (EP + BVA valid side)" },
+    { "key": "special", "title": "Special, boundary, state-transition and error/unexpected cases" },
+    { "key": "related", "title": "Related smoke cases for adjacent areas not changed by the task (about 1/3 of set at most)" },
+    { "key": "api", "title": "API cases written as black-box Backend Function business cases (endpoint path in Note)" }
+  ]
+}

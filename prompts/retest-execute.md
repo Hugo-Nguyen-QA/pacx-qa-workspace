@@ -1,0 +1,9 @@
+## Job: retest execute, round {{ROUND}} (MODE EXEC, playbook 06) - uses the shared browser slot
+Rule files: `rules/07-execution-evidence.md`, `rules/08-bugs-retest.md`, `rules/12-workspace-links.md`. Plan: `{{TASK_DIR}}\retest-r{{ROUND}}.json` and `outputs/reports/{{ID}}/retest-plan-r{{ROUND}}.md`. Only the cases listed in `rerun`, `neighbours` and `regression` (gap cases wait for Gate 2).
+
+Steps
+1. Verify that the fix commits are on staging (rules/07 "Before running"); a fix commit confirmed absent -> `BLOCKED: fix <sha> not deployed`.
+2. Run the listed cases on tab `#{{ID}}` in order of the plan. Evidence per case named `<No> (<n>) retest.png`, uploaded to Drive `#{{ID}}` with a Proof chip; update Result Test, Actual Result, Status (a fixed case: Pass + Status per rules/08), Note `Retest round {{ROUND}}`.
+3. Write `outputs/reports/{{ID}}/retest-r{{ROUND}}.md` (per case before -> after, versions, data changes) and overwrite `{{TASK_DIR}}\fails.json` with the cases that are Fail NOW (the same shape as playbook 04; empty array when none).
+
+Outputs: Sheet tab, Drive evidence, `outputs/evidence/{{ID}}/`, `outputs/reports/{{ID}}/retest-r{{ROUND}}.md`, `{{TASK_DIR}}\fails.json`, `{{STATUS_FILE}}`.

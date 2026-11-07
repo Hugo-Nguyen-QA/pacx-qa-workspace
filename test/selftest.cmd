@@ -1,0 +1,44 @@
+@echo off
+rem Self-test with fake claude/gemini/auth-bot in a scratch PACX folder: no tokens, no PACX files touched.
+setlocal
+set "T=%TEMP%\pacx-bot-selftest"
+if exist "%T%" rmdir /s /q "%T%"
+mkdir "%T%\outputs\reports\_workspace"
+echo FREE ^| Claude ^| 2026-11-06 19:02 ^| - > "%T%\outputs\reports\_workspace\LOCK"
+set "PACX_BOT_ROOT=%T%"
+set "PACX_BOT_AUTHBOT=%~dp0fake-authbot"
+set "PACX_BOT_CLAUDE=%~dp0fake-claude.cmd"
+set "PACX_BOT_GEMINI=%~dp0fake-gemini.cmd"
+cd /d "%~dp0.."
+rmdir /s /q state gates logs .generated 2>nul
+echo === 1. hybrid, T1 case review fails once then passes after the fix round; both stop at Gate 2 ===
+set FAKE_REVIEW_FAIL_ONCE=1
+node bot.mjs run T1 T2 --profile hybrid
+set FAKE_REVIEW_FAIL_ONCE=
+echo === 2. Gate 2 approved: execute, results review + auth smoke, bugs, audit, state ===
+node bot.mjs approve T1 gate2
+node bot.mjs run T1 --profile hybrid
+echo === 3. auto: scan finds T1 Ready for Retest and T2 unfinished ===
+node bot.mjs auto --profile hybrid
+echo === 4. gap cases approved: run only them ===
+node bot.mjs approve T1 gap
+node bot.mjs run T1 --profile hybrid
+node bot.mjs status
+echo === 5. gemini failing falls back to claude ===
+rmdir /s /q state gates logs .generated 2>nul
+set "PACX_BOT_GEMINI=%~dp0fake-gemini-fail.cmd"
+node bot.mjs run T3 --profile gemini-max
+node bot.mjs status
+echo === 6. no VPN: preflight BLOCKED stops before the execute job ===
+rmdir /s /q state gates logs .generated 2>nul
+set "PACX_BOT_GEMINI=%~dp0fake-gemini.cmd"
+node bot.mjs run T4
+node bot.mjs approve T4 gate2
+set FAKE_AUTH_BLOCKED=1
+node bot.mjs run T4
+set FAKE_AUTH_BLOCKED=
+node bot.mjs status
+type "%T%\outputs\reports\T1\auth-smoke.json" 2>nul
+echo.
+dir /b "%T%\outputs\reports\T1"
+rmdir /s /q state gates logs .generated 2>nul
