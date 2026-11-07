@@ -15,7 +15,13 @@
   },
   "watch": {
     "intervalMinutes": 30,
-    "days": [1, 2, 3, 4, 5],
+    "days": [
+      1,
+      2,
+      3,
+      4,
+      5
+    ],
     "startHour": 8,
     "endHour": 18,
     "utcOffsetHours": 7
@@ -35,12 +41,37 @@
     "bug": 25,
     "audit": 30,
     "retestPlan": 30,
-    "stateMerge": 20
+    "stateMerge": 20,
+    "executeSf": 120,
+    "signin": 5,
+    "doc": 120,
+    "close": 30
   },
   "casePartitions": [
-    { "key": "valid", "title": "Preconditions and valid/accepted conditions (EP + BVA valid side)" },
-    { "key": "special", "title": "Special, boundary, state-transition and error/unexpected cases" },
-    { "key": "related", "title": "Related smoke cases for adjacent areas not changed by the task (about 1/3 of set at most)" },
-    { "key": "api", "title": "API cases written as black-box Backend Function business cases (endpoint path in Note)" }
-  ]
+    {
+      "key": "valid",
+      "title": "Preconditions and valid/accepted conditions (EP + BVA valid side)"
+    },
+    {
+      "key": "special",
+      "title": "Special, boundary, state-transition and error/unexpected cases"
+    },
+    {
+      "key": "related",
+      "title": "Related smoke cases for adjacent areas not changed by the task (about 1/3 of set at most)"
+    },
+    {
+      "key": "api",
+      "title": "API cases written as black-box Backend Function business cases (endpoint path in Note)"
+    }
+  ],
+  "playwrightLane": {
+    "enabled": true,
+    "profileRoot": "state/pw-profiles",
+    "slots": 1
+  },
+  "dashboard": {
+    "port": 3900,
+    "refreshSeconds": 3
+  }
 }

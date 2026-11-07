@@ -6,7 +6,11 @@
       "bin": "claude",
       "canWrite": true,
       "canBrowser": true,
-      "models": ["opus", "sonnet", "haiku"],
+      "models": [
+        "opus",
+        "sonnet",
+        "haiku"
+      ],
       "defaultModel": "sonnet"
     },
     "gemini": {
@@ -16,7 +20,9 @@
       "canBrowser": false,
       "defaultModel": "pro",
       "approvalMode": "plan",
-      "extraArgs": ["--skip-trust"]
+      "extraArgs": [
+        "--skip-trust"
+      ]
     }
   },
   "defaultProfile": "claude",
@@ -37,7 +43,10 @@
         "bug": "claude:sonnet",
         "audit": "claude:sonnet",
         "retestPlan": "claude:opus",
-        "stateMerge": "claude:sonnet"
+        "stateMerge": "claude:sonnet",
+        "executeSf": "claude:sonnet",
+        "doc": "claude:opus",
+        "close": "claude:sonnet"
       }
     },
     "hybrid": {
@@ -45,18 +54,39 @@
       "assign": {
         "scan": "claude:sonnet",
         "plan": "claude:opus",
-        "analyzeWorker": ["gemini:pro", "claude:opus"],
+        "analyzeWorker": [
+          "gemini:pro",
+          "claude:opus"
+        ],
         "analyzeMerge": "claude:opus",
-        "casesWorker": ["gemini:pro", "claude:opus"],
+        "casesWorker": [
+          "gemini:pro",
+          "claude:opus"
+        ],
         "casesMerge": "claude:opus",
-        "reviewCases": ["gemini:pro", "claude:sonnet"],
+        "reviewCases": [
+          "gemini:pro",
+          "claude:sonnet"
+        ],
         "sheet": "claude:sonnet",
         "execute": "claude:sonnet",
-        "reviewResults": ["gemini:pro", "claude:sonnet"],
-        "bug": ["gemini:flash", "claude:sonnet"],
-        "audit": ["gemini:pro", "claude:sonnet"],
+        "reviewResults": [
+          "gemini:pro",
+          "claude:sonnet"
+        ],
+        "bug": [
+          "gemini:flash",
+          "claude:sonnet"
+        ],
+        "audit": [
+          "gemini:pro",
+          "claude:sonnet"
+        ],
         "retestPlan": "claude:opus",
-        "stateMerge": "claude:sonnet"
+        "stateMerge": "claude:sonnet",
+        "executeSf": "claude:sonnet",
+        "doc": "claude:opus",
+        "close": "claude:sonnet"
       }
     },
     "gemini-max": {
@@ -64,18 +94,39 @@
       "assign": {
         "scan": "claude:sonnet",
         "plan": "claude:opus",
-        "analyzeWorker": ["gemini:pro", "claude:opus"],
+        "analyzeWorker": [
+          "gemini:pro",
+          "claude:opus"
+        ],
         "analyzeMerge": "claude:opus",
-        "casesWorker": ["gemini:pro", "claude:opus"],
+        "casesWorker": [
+          "gemini:pro",
+          "claude:opus"
+        ],
         "casesMerge": "claude:sonnet",
-        "reviewCases": ["gemini:pro", "claude:sonnet"],
+        "reviewCases": [
+          "gemini:pro",
+          "claude:sonnet"
+        ],
         "sheet": "claude:sonnet",
         "execute": "claude:sonnet",
-        "reviewResults": ["gemini:pro", "claude:sonnet"],
-        "bug": ["gemini:flash", "claude:sonnet"],
-        "audit": ["gemini:pro", "claude:sonnet"],
+        "reviewResults": [
+          "gemini:pro",
+          "claude:sonnet"
+        ],
+        "bug": [
+          "gemini:flash",
+          "claude:sonnet"
+        ],
+        "audit": [
+          "gemini:pro",
+          "claude:sonnet"
+        ],
         "retestPlan": "claude:sonnet",
-        "stateMerge": "claude:sonnet"
+        "stateMerge": "claude:sonnet",
+        "executeSf": "claude:sonnet",
+        "doc": "claude:opus",
+        "close": "claude:sonnet"
       }
     },
     "cheap": {
@@ -94,9 +145,19 @@
         "bug": "claude:haiku",
         "audit": "claude:sonnet",
         "retestPlan": "claude:sonnet",
-        "stateMerge": "claude:haiku"
+        "stateMerge": "claude:haiku",
+        "executeSf": "claude:sonnet",
+        "doc": "claude:opus",
+        "close": "claude:sonnet"
       }
     }
   },
-  "geminiAllowedKinds": ["analyzeWorker", "casesWorker", "reviewCases", "reviewResults", "bug", "audit"]
+  "geminiAllowedKinds": [
+    "analyzeWorker",
+    "casesWorker",
+    "reviewCases",
+    "reviewResults",
+    "bug",
+    "audit"
+  ]
 }

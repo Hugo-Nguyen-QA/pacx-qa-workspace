@@ -20,7 +20,10 @@ bot run 350 351 352 --site SG       # several tasks in one session (shared limit
 bot launch 350 351                  # one console window = one parallel session per task
 bot auto                            # scan once: resume unfinished tasks, retest cases "Ready for Retest"
 watch.cmd                           # auto every 30 min, Mon-Fri 08:00-18:00 (Asia/Saigon)
-bot status                          # tasks, state, retest round, slots, PACX LOCK
+dashboard.cmd                       # live dashboard http://127.0.0.1:3900 (also served by watch.cmd)
+bot status                          # tasks, state, retest round, slots, PACX LOCK, cost
+bot doc 350 "4.3 Domain renewal"    # playbook 07 on the section Hugo assigns (task at Gate 5, all Pass)
+bot close 350                       # close-out after Hugo confirms: Proof check, manifest, tools/close-task.cmd, CLOSED
 bot approve 350 gate2               # after Hugo reviewed Sheet tab #350
 bot approve 350 gap                 # after Hugo reviewed new gap cases from a retest
 bot approve 350 review              # accept a failed independent review and continue
@@ -37,13 +40,25 @@ Self-test with fake CLIs (no tokens, PACX untouched): `test\selftest.cmd`.
 | review-cases | independent Reviewer (`reviewer-checklist.md` section 2); FAIL -> one fix round -> re-review; 2nd FAIL = REVIEW_FAILED | sonnet | `review-cases.md` |
 | sheet | write tab `#<ID>` | sonnet, browser | Sheet |
 | GATE 2 | Hugo | - | `bot approve <ID> gate2` |
-| execute | login/2FA/cards via the extension; Pending when test mode is not confirmed | sonnet, browser | `execution.md`, evidence, `fails.json` |
+| execute | preflight (no VPN -> BLOCKED); hybrid lanes when `lanes.json` has Storefront cases: Playwright lane (`execute-sf`, profile signed in by pacx-auth-bot) **in parallel with** the Chrome lane (Admin cases), then `execute-publish` puts the Storefront captures on Drive and the Sheet; login/2FA/cards via the extension | sonnet, browser + playwright | `execution.md`, `execution-playwright.md`, evidence, `fails.json` |
 | review-results (+ auth-smoke) | Reviewer section 3; when `plan.touchesAuthPayment`: pacx-auth-bot CLI smoke (login, registration, purchase) | sonnet + CLI | `review-results.md`, `auth-smoke.json` |
 | bugs + audit | 1 per Fail + audit | sonnet | `outputs/bugs/<ID>/`, `report.md` |
 | state | under the PACX LOCK | sonnet | task-index, activity-log, briefing, handoff |
 | WAITING_FOR_FIX / GATE 5 | Hugo sends bugs / decides release | - | - |
 
 **Retest (playbook 06), automatic:** `auto`/`watch` sees a WAITING_FOR_FIX task with cases `Ready for Retest` on the Sheet -> round N: `retest-plan` (fix diff, rerun + neighbours + regression, gap cases) -> `retest-execute` -> review-results (+ auth-smoke) -> bugs + audit -> state. New gap cases are written to the tab and stop at WAITING_GATE2_GAP until `bot approve <ID> gap`; then only those run.
+
+**Documentation (playbook 07):** `bot doc <ID> "<section>"` = Hugo's assignment of that scope. Refused unless the task is at Gate 5 with no Fail; the job (always claude:opus) re-checks that every case is Pass, edits the official Doc directly, writes `project/docs/drafts/<ID>-doc-change-record.md` and `doc-report.md` ("please review the Doc and reply"). The task state does not change.
+
+**Close-out (rules/11):** `bot close <ID>` only after Hugo confirms the task is closed. Needs `report.md` with Audit + Release Gate; an agent re-checks Proof when needed and writes `cleanup-manifest.txt` + `close-check.md` (local-only evidence listed, not moved unless `--include-local-evidence`); the bot runs `tools\close-task.cmd <ID> -WhatIf`, then `tools\close-task.cmd <ID>` (moves to `_to_delete/<ID>/`, never deletes); the state job sets the task-index row to CLOSED under the LOCK. Hugo deletes `_to_delete/<ID>/` himself.
+
+## Live dashboard (`lib/dashboard.mjs`)
+`dashboard.cmd` (or `bot dashboard [--port 3900] [--no-open]`; `watch.cmd` serves it too) opens http://127.0.0.1:3900 (local only, refresh every 3 s):
+- **Sub agents working now:** one row per sub agent - task, what it is doing (plain words), job key, AI/model, slot (session / browser / playwright), PID, running time, alive or dead (orphan), or waiting for a slot.
+- **Shared slots:** which task/job holds each session, Chrome and Playwright slot and the writer; bot sessions holding tasks; watch status.
+- **Waiting for Hugo:** gates and decisions with the exact command.
+- **All tasks:** state, job progress bar, retest round, AI profile, cost; click a task to see every job with status, AI and duration.
+- **Latest log lines.**
 
 ## AI module (`lib/ai.mjs`, `config/ai.json`)
 - **Providers:** `claude` (can write, drives Claude in Chrome) and `gemini` (read-only, `--approval-mode plan`; the bot saves its reply as the job's single output file).
@@ -73,4 +88,5 @@ bot run 350 --profile hybrid --ai audit=claude:sonnet  # one-off
 - Not verified on real staging yet (needs the company VPN): run `node S:\pacx-auth-bot\dist\cli.js smoke --site SG --json` first, then one real task.
 - The PACX source has no Xendit integration (only a comment in `cart-summary.tsx`); the CLI reports the gateway it actually meets. Whether PH staging uses Xendit is [NEEDS VERIFICATION].
 - Stripe Elements test-mode detection inside the card iframe (`keyMode=test` / `pk_test_` in the frame URL) is [NEEDS VERIFICATION] on staging; if it fails, the case stays Pending (safe).
-- Documentation (playbook 07) and close-out stay manual.
+- Playwright lane: reusing the profile signed in by pacx-auth-bot (bundled Chromium) from `playwright-cli --profile` is [NEEDS VERIFICATION] on the first real run; a login wall makes the case Pending (safe), never a typed credential. Retest rounds use the Chrome lane only.
+- Self-tests: `test\selftest.cmd` (7 scenarios), `powershell -File test\dashboard-test.ps1` (live dashboard).

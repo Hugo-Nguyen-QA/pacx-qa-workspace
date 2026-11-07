@@ -8,21 +8,37 @@
       "Edit(project/test-cases/**)",
       "Write(project/knowledge/**)",
       "Edit(project/knowledge/**)",
+      "Write(project/docs/drafts/**)",
+      "Edit(project/docs/drafts/**)",
       "Edit(config/human-decisions.md)",
       "Bash(node tools/check-workspace.js)",
       "Bash(node tools/check-evidence.js:*)",
       "Bash(node tools/save-evidence.js:*)",
-      "Bash(date:*)"
+      "Bash(date:*)",
+      "Bash(playwright-cli -s=pacx-*)",
+      "Bash(playwright-cli list)",
+      "Bash(playwright-cli --version)",
+      "Bash(node \"S:\\pacx-auth-bot\\dist\\cli.js\" signin:*)",
+      "Bash(node S:/pacx-auth-bot/dist/cli.js signin:*)"
     ],
     "deny": [
       "Write(project/source/**)",
+      "Edit(project/source/**)",
       "Write(project/templates/**)",
       "Write(project/docs/approved/**)",
       "Write(config/links.md)",
       "Write(config/staging-matrix.md)",
       "Write(.claude/**)",
       "Write(**/.env)",
-      "Write(**/.env.*)"
+      "Write(**/.env.*)",
+      "Bash(playwright-cli*state-load*)",
+      "Bash(playwright-cli*state-save*)",
+      "Bash(playwright-cli*cookie*)",
+      "Bash(playwright-cli*localstorage*)",
+      "Bash(playwright-cli*sessionstorage*)",
+      "Bash(playwright-cli*run-code*)",
+      "Bash(playwright-cli*attach*)",
+      "Bash(playwright-cli*delete-data*)"
     ]
   }
 }

@@ -7,4 +7,6 @@ Steps
 3. Verify the CSV: exactly 12 columns, controlled values only (Severity Critical|High|Medium|Low, Result Test Pass|Fail|Pending|Blocked, Status Closed|Open|In Progress|Ready for Retest), no empty Expected.
 4. Write `project/test-cases/{{ID}}.csv` and `outputs/reports/{{ID}}/plan.md`: counts of REUSE/UPDATE/MERGE/NEW, technique per case, coverage gaps, assumptions to list at Gate 2, any `POTENTIAL EXISTING TEST CASE ISSUE` (report only).
 
-Outputs: `project/test-cases/{{ID}}.csv`, `outputs/reports/{{ID}}/plan.md`, `{{STATUS_FILE}}`.
+5. Lanes (pipeline-rules 0b, hybrid): in `plan.md` add `Lane: Storefront` or `Lane: Admin` per case. Storefront = only Storefront pages (no Admin Portal, no Sheet, no Drive, no e-mail inbox, no card entry). Then write `{{TASK_DIR}}\lanes.json` exactly: `{"storefront":[1,2,5],"admin":[3,4]}` (every case number in exactly one list; unsure = admin).
+
+Outputs: `project/test-cases/{{ID}}.csv`, `outputs/reports/{{ID}}/plan.md`, `{{TASK_DIR}}\lanes.json`, `{{STATUS_FILE}}`.

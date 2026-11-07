@@ -38,6 +38,23 @@ set FAKE_AUTH_BLOCKED=1
 node bot.mjs run T4
 set FAKE_AUTH_BLOCKED=
 node bot.mjs status
+echo === 7. lanes (Playwright Storefront + Chrome Admin in parallel), doc, close-out ===
+rmdir /s /q state gates logs .generated 2>nul
+mkdir "%T%\tools" 2>nul
+copy /y "S:\JOB\PACX\PACX\tools\close-task.cmd" "%T%\tools\" >nul
+copy /y "S:\JOB\PACX\PACX\tools\close-task.ps1" "%T%\tools\" >nul
+set FAKE_LANES=1
+set FAKE_NO_FAILS=1
+node bot.mjs run T5
+node bot.mjs doc T5 "4.3 refused before Gate 5"
+node bot.mjs approve T5 gate2
+node bot.mjs run T5
+node bot.mjs doc T5 "4.3 Domain renewal"
+node bot.mjs close T5
+set FAKE_LANES=
+set FAKE_NO_FAILS=
+node bot.mjs status
+dir /b "%T%\_to_delete\T5" 2>nul
 type "%T%\outputs\reports\T1\auth-smoke.json" 2>nul
 echo.
 dir /b "%T%\outputs\reports\T1"

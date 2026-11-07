@@ -21,6 +21,7 @@ import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { loadAi, resolveChain, buildCommand, describe, binExists } from './lib/ai.mjs';
+import { startDashboard } from './lib/dashboard.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const readJson = (p, d) => { try { return JSON.parse(fs.readFileSync(p, 'utf8')); } catch { return d; } };
@@ -65,6 +66,7 @@ const KIND_META = {
   scan: { browser: true }, plan: { browser: true }, analyzeWorker: { out: true }, analyzeMerge: {}, casesWorker: { out: true },
   casesMerge: {}, reviewCases: { out: true }, sheet: { browser: true }, execute: { browser: true }, reviewResults: { out: true },
   bug: { out: true }, audit: { out: true }, retestPlan: {}, stateMerge: {},
+  executeSf: { playwright: true }, doc: { browser: true }, close: { browser: true },
 };
 const FINISHED = new Set(['WAITING_GATE5', 'DONE', 'CLOSED']);
 
@@ -120,13 +122,12 @@ async function runAttempt(job, agent, prompt, statusFile, timeoutMs) {
   const errLog = fs.createWriteStream(path.join(outDir, `${tag}.err.txt`));
   fs.writeFileSync(path.join(DIRS.gen, `${id}.${tag}.prompt.md`), cmdSpec.prompt);
 
-  const t1 = loadTask(id); // no await between load and save: parallel jobs share this file
-  t1.jobs[key] = { status: 'RUNNING', startedAt: now(), ai: `${agent.provider}:${agent.model}` };
-  t1.stage = key; saveTask(t1);
-  log(id, `start ${key} ai=${agent.provider}:${agent.model}`);
-
   // one command string: claude.exe and npm .cmd shims (gemini) both resolve through the shell
   const child = spawn([q(cmdSpec.bin), ...cmdSpec.args].join(' '), { cwd: PACX, env: env4child(), shell: true, windowsHide: true });
+  const t1 = loadTask(id); // no await between load and save: parallel jobs share this file
+  t1.jobs[key] = { status: 'RUNNING', startedAt: now(), ai: `${agent.provider}:${agent.model}`, pid: child.pid, botPid: process.pid, slot: job.slotLabel || '-' };
+  t1.stage = key; saveTask(t1);
+  log(id, `start ${key} ai=${agent.provider}:${agent.model} pid=${child.pid} slot=${job.slotLabel || '-'}`);
   let captured = '';
   child.stdout.on('data', (d) => { if (cmdSpec.captureStdout) captured += d; });
   child.stdout.pipe(transcript); child.stderr.pipe(errLog);
@@ -182,14 +183,18 @@ function finishJob(id, key, status) {
  */
 async function runJob(job) {
   const { id, key } = job;
-  const statusFile = path.join(taskDir(id), `${key}.status`);
+  const sdir = job.statusDir || taskDir(id);
+  const statusFile = path.join(sdir, `${key}.status`);
   if (fs.existsSync(statusFile) && fs.readFileSync(statusFile, 'utf8').trim() === 'DONE') { log(id, `skip ${key} (already DONE)`); return { status: 'DONE' }; }
   if (fs.existsSync(stopFlag(id))) return { status: 'STOPPED' };
-  fs.mkdirSync(taskDir(id), { recursive: true });
+  fs.mkdirSync(sdir, { recursive: true });
 
   const timeoutMs = job.timeoutMin * 60e3;
+  const t0 = loadTask(id); t0.jobs[key] = { status: 'QUEUED', queuedAt: now() }; saveTask(t0); // visible on the dashboard while waiting for a slot
   const sess = await acquire('session', cfg.maxParallelSessions, timeoutMs + 600e3);
   const browser = job.browser ? await acquire('browser', cfg.browserSlots, timeoutMs + 600e3) : null;
+  const pw = job.playwright ? await acquire('playwright', cfg.playwrightLane?.slots || 1, timeoutMs + 600e3) : null;
+  job.slotLabel = [`session-${sess.index}`, browser && `browser-${browser.index}`, pw && `playwright-${pw.index}`].filter(Boolean).join(',');
   try {
     const prompt = render(job.template, { ...job.vars, ID: id, KEY: key, STATUS_FILE: statusFile, TASK_DIR: taskDir(id), SITE: job.site, BOT: HERE }, job.extras, job.append);
     const chain = resolveChain(ai, job, (m) => log(id, m));
@@ -210,40 +215,43 @@ async function runJob(job) {
       log(id, `${key}: ${agent.provider}:${agent.model} -> ${status}${agent !== chain.at(-1) ? ', trying next agent' : ''}`);
     }
     return finishJob(id, key, status);
-  } finally { if (browser) release(browser); release(sess); }
+  } finally { if (pw) release(pw); if (browser) release(browser); release(sess); }
 }
 
 /**
- * Non-AI job: the pacx-auth-bot CLI smoke (login / registration / purchase on staging, its own Playwright browser).
- * Exit 0 = all PASS, 1 = some FAIL (a regression finding, not a job failure), 2 = BLOCKED (e.g. no VPN), else FAILED.
+ * Non-AI job: one pacx-auth-bot CLI call (its own Playwright browser). Exit 0 = PASS, 1 = some FAIL (a finding, not a
+ * job failure), 2 = BLOCKED (e.g. no VPN), else FAILED. The JSON goes to outFile when given.
  */
-async function runAuthSmoke(id, site, key) {
+async function runCliJob(id, key, cliArgs, { outFile, timeoutMin = 30, playwright = false } = {}) {
   const statusFile = path.join(taskDir(id), `${key}.status`);
   if (fs.existsSync(statusFile) && fs.readFileSync(statusFile, 'utf8').trim() === 'DONE') { log(id, `skip ${key} (already DONE)`); return { status: 'DONE' }; }
   fs.mkdirSync(taskDir(id), { recursive: true });
   const A = cfg.authBot || {};
   const cli = path.join(A.root || '', A.cli || 'dist/cli.js');
-  const outFile = path.join(reportDir(id), 'auth-smoke.json');
-  if (!fs.existsSync(cli)) { fs.writeFileSync(statusFile, `BLOCKED: pacx-auth-bot CLI not built (${cli})\n`); return finishJob(id, key, `BLOCKED: pacx-auth-bot CLI not built`); }
-  const sess = await acquire('session', cfg.maxParallelSessions, (cfg.timeoutMinutes.authSmoke + 10) * 60e3);
+  if (!fs.existsSync(cli)) { fs.writeFileSync(statusFile, `BLOCKED: pacx-auth-bot CLI not built (${cli})\n`); return finishJob(id, key, 'BLOCKED: pacx-auth-bot CLI not built'); }
+  const sess = await acquire('session', cfg.maxParallelSessions, (timeoutMin + 10) * 60e3);
+  const pw = playwright ? await acquire('playwright', cfg.playwrightLane?.slots || 1, (timeoutMin + 10) * 60e3) : null;
   try {
-    const t1 = loadTask(id); t1.jobs[key] = { status: 'RUNNING', startedAt: now(), ai: 'pacx-auth-bot' }; saveTask(t1);
-    log(id, `start ${key} (pacx-auth-bot ${A.smokeFlows} ${site})`);
-    const args = [cli, 'smoke', '--site', site, '--flows', A.smokeFlows || 'login', '--task', id, '--json'];
-    const child = spawn(process.execPath, args, { cwd: A.root, env: env4child(), windowsHide: true });
+    const child = spawn(process.execPath, [cli, ...cliArgs], { cwd: A.root, env: env4child(), windowsHide: true });
+    const t1 = loadTask(id);
+    t1.jobs[key] = { status: 'RUNNING', startedAt: now(), ai: 'pacx-auth-bot CLI', pid: child.pid, botPid: process.pid, slot: [`session-${sess.index}`, pw && `playwright-${pw.index}`].filter(Boolean).join(',') };
+    saveTask(t1);
+    log(id, `start ${key} (pacx-auth-bot ${cliArgs.join(' ')}) pid=${child.pid}`);
     let out = '', err = '';
     child.stdout.on('data', (d) => (out += d)); child.stderr.on('data', (d) => (err += d));
-    const timer = setTimeout(() => killTree(child.pid), cfg.timeoutMinutes.authSmoke * 60e3);
+    const timer = setTimeout(() => killTree(child.pid), timeoutMin * 60e3);
     const code = await new Promise((r) => child.on('close', r));
     clearTimeout(timer);
-    fs.mkdirSync(path.dirname(outFile), { recursive: true });
-    fs.writeFileSync(outFile, out.trim() || JSON.stringify({ error: err.trim().split(/\r?\n/).slice(-3).join(' ') }));
-    const json = readJson(outFile, {});
-    const status = code === 0 || code === 1 ? 'DONE' : code === 2 ? `BLOCKED: auth smoke ${json.reason || 'blocked'}` : `FAILED: auth smoke exit ${code}`;
+    let json = {}; try { json = JSON.parse(out); } catch {}
+    if (outFile) { fs.mkdirSync(path.dirname(outFile), { recursive: true }); fs.writeFileSync(outFile, out.trim() || JSON.stringify({ error: err.trim().split(/\r?\n/).slice(-3).join(' ') })); }
+    const status = code === 0 || code === 1 ? 'DONE' : code === 2 ? `BLOCKED: ${json.reason || 'auth-bot blocked'}` : `FAILED: auth-bot exit ${code}`;
     fs.writeFileSync(statusFile, status + '\n');
     return finishJob(id, key, status);
-  } finally { release(sess); }
+  } finally { if (pw) release(pw); release(sess); }
 }
+const runAuthSmoke = (id, site, key) => runCliJob(id, key,
+  ['smoke', '--site', site, '--flows', cfg.authBot?.smokeFlows || 'login', '--task', id, '--json'],
+  { outFile: path.join(reportDir(id), 'auth-smoke.json'), timeoutMin: cfg.timeoutMinutes.authSmoke });
 
 /**
  * Preflight before a browser execution job: one quick pacx-auth-bot CLI login on the site (~20 s when staging is down).
@@ -251,7 +259,7 @@ async function runAuthSmoke(id, site, key) {
  * (the execute job will meet and report it). Cached per site for 15 minutes across all bot processes.
  */
 async function preflight(id, site) {
-  const cache = path.join(DIRS.state, `preflight-${site}.json`);
+  const cache = path.join(DIRS.state, 'cache', `preflight-${site}.json`);
   const c = readJson(cache, null);
   if (c && Date.now() - c.at < 15 * 60e3) {
     if (c.overall === 'BLOCKED') throw new Halt('BLOCKED', `preflight ${site}: ${c.reason} (cached ${Math.round((Date.now() - c.at) / 60e3)} min ago)`);
@@ -296,7 +304,7 @@ async function withPacxLock(id, note, fn) {
 /* ---------- building blocks ---------- */
 const T = cfg.timeoutMinutes;
 const J = (id, site, key, template, kind, extra = {}) => ({
-  id, site, key, template, kind, timeoutMin: T[kind] ?? 30, browser: Boolean(KIND_META[kind]?.browser), vars: {}, ...extra,
+  id, site, key, template, kind, timeoutMin: T[kind] ?? 30, browser: Boolean(KIND_META[kind]?.browser), playwright: Boolean(KIND_META[kind]?.playwright), vars: {}, ...extra,
 });
 const allDone = (rs) => rs.every((r) => r.status === 'DONE');
 const firstBad = (rs) => rs.find((r) => r.status !== 'DONE')?.status;
@@ -353,6 +361,40 @@ function endState(id) {
     : new Halt('WAITING_GATE5', `Release Gate proposal in outputs/reports/${id}/report.md - Hugo decides (Gate 5)`);
 }
 
+/**
+ * Execution with hybrid lanes (pipeline-rules 0b): cases marked Storefront in lanes.json run in the Playwright lane
+ * (own persistent profile signed in by pacx-auth-bot) AT THE SAME TIME as the Chrome lane runs the Admin cases;
+ * then the Chrome lane publishes the Storefront captures to Drive and fills their Sheet rows. No lanes.json or
+ * no Storefront case -> one Chrome execute job as before.
+ */
+async function executeStage(id, site) {
+  const td = taskDir(id);
+  const lanes = readJson(path.join(td, 'lanes.json'), null);
+  const L = cfg.playwrightLane || {};
+  const sf = L.enabled && Array.isArray(lanes?.storefront) ? lanes.storefront : [];
+  const finished = sf.length ? isDone(id, 'execute-publish') : isDone(id, 'execute');
+  if (!finished) await preflight(id, site);
+  if (!sf.length) { need(await runJob(J(id, site, 'execute', 'execute', 'execute', { extras: ['_auth'] }))); return; }
+
+  const admin = Array.isArray(lanes.admin) ? lanes.admin : [];
+  const profile = path.resolve(HERE, L.profileRoot || 'state/pw-profiles', site);
+  const vars = { SF_CASES: sf.join(', '), PW_PROFILE: profile, AUTHBOT_CLI: path.join(cfg.authBot.root, cfg.authBot.cli) };
+  log(id, `lanes: Storefront [${sf.join(',')}] in Playwright, Admin [${admin.join(',') || '-'}] in Chrome, in parallel`);
+  const sfLane = (async () => {
+    await runCliJob(id, 'signin', ['signin', '--site', site, '--profile', profile, '--json'], { timeoutMin: T.signin || 5, playwright: true });
+    return runJob(J(id, site, 'execute-sf', 'execute-sf', 'executeSf', { vars }));
+  })();
+  const chromeLane = admin.length
+    ? runJob(J(id, site, 'execute', 'execute', 'execute', {
+        extras: ['_auth'],
+        append: `## Lane split (takes precedence)\nRun ONLY the Admin-lane cases ${admin.join(', ')}. Cases ${sf.join(', ')} run in the Playwright lane at the same time: do not run them and do not touch their Sheet rows (the publish job does).`,
+      }))
+    : Promise.resolve({ status: 'DONE' });
+  const [sfRes, chromeRes] = await Promise.all([sfLane, chromeLane]);
+  need(chromeRes); need(sfRes);
+  need(await runJob(J(id, site, 'execute-publish', 'execute-publish', 'execute', { vars })));
+}
+
 /* ---------- main pipeline (playbook 11) ---------- */
 async function pipeline(id, site, fromStage) {
   const order = ['plan', 'analyze', 'cases', 'review-cases', 'sheet', 'gate2', 'execute', 'review-results', 'bugs-audit', 'gate5'];
@@ -386,10 +428,7 @@ async function pipeline(id, site, fromStage) {
   if (run('gate2') && !hasGate(id, 'gate2.approved'))
     throw new Halt('WAITING_GATE2', `Review tab #${id} (independent review: outputs/reports/${id}/review-cases.md), then: node bot.mjs approve ${id} gate2`);
 
-  if (run('execute')) {
-    if (!isDone(id, 'execute')) await preflight(id, site);
-    need(await runJob(J(id, site, 'execute', 'execute', 'execute', { extras: ['_auth'] })));
-  }
+  if (run('execute')) await executeStage(id, site);
   if (run('review-results')) await reviewResults(id, site, '');
   if (run('bugs-audit')) await bugsAuditState(id, site, '');
   throw endState(id);
@@ -438,17 +477,50 @@ async function gapPipeline(id, site) {
   throw endState(id);
 }
 
-async function runTask(id, site, from, opts = {}) {
+const runTask = (id, site, from, opts = {}) => withTask(id, site, async (t) => {
+  if (opts.retest || t.activeRetestRound) await retestPipeline(id, site, opts.cases);
+  else if (t.gapRound && t.stage === 'WAITING_GATE2_GAP') {
+    if (!hasGate(id, `gap-r${t.gapRound}.approved`)) throw new Halt('WAITING_GATE2_GAP', `Review the gap cases of round ${t.gapRound} in tab #${id}, then: node bot.mjs approve ${id} gap`);
+    await gapPipeline(id, site);
+  } else await pipeline(id, site, from);
+});
+
+/** Playbook 07, only when Hugo assigns a scope (`bot doc <ID> <section>`) and the feature's cases are all Pass. Task stage is kept. */
+const docTask = (id, site, scope) => withTask(id, site, async (t) => {
+  const prev = t.stage;
+  const fails = readJson(path.join(taskDir(id), 'fails.json'), null);
+  if (!fs.existsSync(path.join(reportDir(id), 'report.md')) || !['WAITING_GATE5', 'CLOSED'].includes(prev))
+    throw new Halt(prev, `doc refused: #${id} is ${prev}; only a fully tested task (WAITING_GATE5, report.md written) is documented`);
+  if (!fails || fails.fails.length) throw new Halt(prev, `doc refused: #${id} has ${fails ? fails.fails.length + ' Fail case(s)' : 'no fails.json'}; untested or failing features are never documented`);
+  need(await runJob(J(id, site, `doc-${stamp()}`, 'doc', 'doc', { vars: { DOC_SCOPE: scope } })));
+  throw new Halt(prev, `Doc updated for "${scope}": outputs/reports/${id}/doc-report.md - please review the Doc and reply`);
+});
+
+/** Close-out (rules/11): Hugo confirmed (`bot close <ID>`). Check + manifest by an agent, move by tools/close-task.cmd, then CLOSED in task-index. */
+const closeTask = (id, site, includeLocal) => withTask(id, site, async () => {
+  const rep = path.join(reportDir(id), 'report.md');
+  if (!fs.existsSync(rep) || !/Release Gate/i.test(fs.readFileSync(rep, 'utf8'))) throw new Halt('BLOCKED', `close-out needs playbook 08 first: ${rep} with Audit and Release Gate`);
+  need(await runJob(J(id, site, `close-${stamp()}`, 'close', 'close', { vars: { LOCAL_EVIDENCE_RULE: includeLocal ? '(Hugo asked to include it: add it to the manifest too)' : 'unless Hugo asks (he did not)' } })));
+  if (!fs.existsSync(path.join(reportDir(id), 'cleanup-manifest.txt'))) throw new Halt('FAILED', 'cleanup-manifest.txt missing after the close job');
+  const preview = spawnSync('cmd', ['/c', 'tools\\close-task.cmd', id, '-WhatIf'], { cwd: PACX, encoding: 'utf8', windowsHide: true, input: '\r\n' });
+  log(id, `close-task preview: ${(preview.stdout || '').trim().split(/\r?\n/).slice(-2).join(' | ')}`);
+  const mv = spawnSync('cmd', ['/c', 'tools\\close-task.cmd', id], { cwd: PACX, encoding: 'utf8', windowsHide: true, input: '\r\n' });
+  log(id, `close-task: ${(mv.stdout || '').trim().split(/\r?\n/).slice(-3).join(' | ')}`);
+  if (mv.status !== 0 || !fs.existsSync(path.join(PACX, '_to_delete', id, 'cleanup-log.txt'))) throw new Halt('FAILED', `close-task.cmd failed (exit ${mv.status}): ${(mv.stderr || mv.stdout || '').trim().slice(0, 300)}`);
+  need(await withPacxLock(id, 'close-out', () => runJob(J(id, site, `close-state-${stamp()}`, 'state-merge', 'stateMerge', {
+    statusDir: path.join(DIRS.state, 'close', id),
+    append: `## Close-out (takes precedence)\nHugo confirmed #${id} closed; its files were moved to _to_delete/${id}/ (log: _to_delete/${id}/cleanup-log.txt). Do NOT read outputs/reports/${id}/ (moved). Only: set the #${id} row of project/knowledge/task-index.md to state CLOSED with today's date (keep the summary written at playbook 08), append one activity-log line, refresh briefing and handoff, run node tools/check-workspace.js.`,
+  }))));
+  throw new Halt('CLOSED', `#${id} closed: files moved to _to_delete/${id}/ (Hugo deletes that folder himself)`);
+});
+
+async function withTask(id, site, fn) {
   const lock = path.join(DIRS.state, `task-${id}.lock`);
   if (!tryTake(lock, 6 * 3600e3)) { log(id, 'another session already runs this task, skipped'); return { id, state: 'LOCKED' }; }
   try {
     fs.rmSync(stopFlag(id), { force: true });
     const t = loadTask(id); t.site = site; t.startedAt = now(); t.profile = ai.profileName; saveTask(t);
-    if (opts.retest || t.activeRetestRound) await retestPipeline(id, site, opts.cases);
-    else if (t.gapRound && t.stage === 'WAITING_GATE2_GAP') {
-      if (!hasGate(id, `gap-r${t.gapRound}.approved`)) throw new Halt('WAITING_GATE2_GAP', `Review the gap cases of round ${t.gapRound} in tab #${id}, then: node bot.mjs approve ${id} gap`);
-      await gapPipeline(id, site);
-    } else await pipeline(id, site, from);
+    await fn(t);
   } catch (e) {
     const t = loadTask(id);
     if (e instanceof Halt) {
@@ -531,6 +603,11 @@ if (cmd === 'run') {
   process.on('exit', () => { try { fs.unlinkSync(wl); } catch {} });
   process.on('SIGINT', () => process.exit(0));
   const every = (cfg.watch?.intervalMinutes || 30) * 60e3;
+  // the live dashboard runs inside the watch process (skipped quietly if another one already serves the port)
+  const dport = cfg.dashboard?.port || 3900;
+  startDashboard({ HERE, cfg, listTasks, readPacxLock, pidAlive, profileName: ai.profileName }, dport, cfg.dashboard?.refreshSeconds || 3)
+    .on('listening', () => log('watch', `dashboard: http://127.0.0.1:${dport}/`))
+    .on('error', () => log('watch', `dashboard port ${dport} busy, not started here`));
   log('watch', `started: every ${every / 60e3} min, days ${cfg.watch?.days}, ${cfg.watch?.startHour}:00-${cfg.watch?.endHour}:00 (UTC+${cfg.watch?.utcOffsetHours})`);
   for (;;) {
     if (inWatchWindow()) { try { const res = await autoOnce(site); if (res.length) summary(res); } catch (e) { log('watch', `error ${e.message}`); } }
@@ -538,6 +615,21 @@ if (cmd === 'run') {
     fs.writeFileSync(wl, JSON.stringify({ pid: process.pid, at: Date.now() }));
     await sleep(every);
   }
+} else if (cmd === 'doc') {
+  const [id, ...scope] = positional;
+  if (!id || !scope.length) { console.error('usage: doc <ID> <section / scope Hugo assigns>   e.g. bot doc 350 "4.3 Domain renewal"'); process.exit(2); }
+  summary([await docTask(id, site, scope.join(' '))]);
+} else if (cmd === 'close') {
+  const [id] = positional;
+  if (!id) { console.error('usage: close <ID> [--include-local-evidence]   (only after Hugo confirms the task is closed)'); process.exit(2); }
+  summary([await closeTask(id, site, rest.includes('--include-local-evidence'))]);
+} else if (cmd === 'dashboard') {
+  const port = Number(flag('port')) || cfg.dashboard?.port || 3900;
+  startDashboard({ HERE, cfg, listTasks, readPacxLock, pidAlive, profileName: ai.profileName }, port, cfg.dashboard?.refreshSeconds || 3)
+    .on('error', (e) => { console.error(`dashboard: ${e.code === 'EADDRINUSE' ? `port ${port} is in use (already running? open http://127.0.0.1:${port}/)` : e.message}`); process.exit(1); });
+  const url = `http://127.0.0.1:${port}/`;
+  console.log(`dashboard: ${url}  (live, Ctrl+C to stop)`);
+  if (!rest.includes('--no-open')) spawn('cmd', ['/c', 'start', '""', url], { detached: true, stdio: 'ignore', windowsVerbatimArguments: true }).unref();
 } else if (cmd === 'launch') {
   const pass = rest.filter((a, i) => a.startsWith('--') || VALUE_FLAGS.has(rest[i - 1]));
   for (const id of positional) {
@@ -594,7 +686,9 @@ if (cmd === 'run') {
   for (const [n, P] of Object.entries(ai.providers)) ok(binExists(P.bin), `${n} CLI (${P.bin})`);
   ok(fs.existsSync(path.join(cfg.authBot.root, cfg.authBot.cli)), `pacx-auth-bot CLI (${path.join(cfg.authBot.root, cfg.authBot.cli)})`);
   ok(fs.existsSync(path.join(cfg.authBot.root, 'chrome-extension', 'content-script.js')), 'pacx-auth-bot extension build (load it in the PACX-QA Chrome profile)');
-  for (const k of ['_common', '_auth', 'scan', 'plan', 'analyze-worker', 'analyze-merge', 'cases-worker', 'cases-merge', 'review-cases', 'sheet', 'execute', 'review-results', 'bug', 'audit', 'state-merge', 'retest-plan', 'retest-execute', 'sheet-gap'])
+  ok(binExists('playwright-cli'), 'playwright-cli (Storefront lane)');
+  ok(fs.existsSync(path.join(PACX, 'tools', 'close-task.cmd')), 'tools/close-task.cmd (close-out)');
+  for (const k of ['_common', '_auth', 'scan', 'plan', 'analyze-worker', 'analyze-merge', 'cases-worker', 'cases-merge', 'review-cases', 'sheet', 'execute', 'review-results', 'bug', 'audit', 'state-merge', 'retest-plan', 'retest-execute', 'sheet-gap', 'execute-sf', 'execute-publish', 'doc', 'close'])
     ok(fs.existsSync(path.join(DIRS.prompts, `${k}.md`)), `prompt ${k}`);
   showAi();
 } else {
