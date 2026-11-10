@@ -54,7 +54,8 @@ Self-test with fake CLIs (no tokens, PACX untouched): `test\selftest.cmd`.
 
 ## Live dashboard (`lib/dashboard.mjs`)
 `dashboard.cmd` (or `bot dashboard [--port 3900] [--no-open]`; `watch.cmd` serves it too) opens http://127.0.0.1:3900 (local only, refresh every 3 s):
-- **Sub agents working now:** one row per sub agent - task, what it is doing (plain words), job key, AI/model, slot (session / browser / playwright), PID, running time, alive or dead (orphan), or waiting for a slot.
+- **3D Virtual QA Office (10 Roles):** interactive Three.js 3D command center with articulated 3D human figures and workstations for **QA Lead (Hugo)**, **Planner & Scanner**, **Code Analyst**, **Test Designer**, **Independent Reviewer**, **Test Executor**, **Bug & Auditor**, **State & Doc Scribe**, plus companion bots **PACX Auth & Payment Bot** (`S:\pacx-auth-bot` `:3888` + Vault/CLI/Extension) and **Trello-Claude Bot** (`S:\trello-claude-bot` `:3000` + card/debounce state). Characters type at glowing dual monitors when `WORKING`, raise a hand when `QUEUED`, and relax when `IDLE`; includes camera presets, click-to-inspect role details, and a **Demo Mode** toggle.
+- **Sub agents working now:** one row per sub agent - task, role, what it is doing (plain words), job key, AI/model, slot (session / browser / playwright), PID, running time, alive or dead (orphan), or waiting for a slot.
 - **Shared slots:** which task/job holds each session, Chrome and Playwright slot and the writer; bot sessions holding tasks; watch status.
 - **Waiting for Hugo:** gates and decisions with the exact command.
 - **All tasks:** state, job progress bar, retest round, AI profile, cost; click a task to see every job with status, AI and duration.
