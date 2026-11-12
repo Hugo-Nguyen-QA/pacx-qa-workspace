@@ -6,11 +6,13 @@ if exist "%T%" rmdir /s /q "%T%"
 mkdir "%T%\outputs\reports\_workspace"
 echo FREE ^| Claude ^| 2026-11-06 19:02 ^| - > "%T%\outputs\reports\_workspace\LOCK"
 set "PACX_BOT_ROOT=%T%"
+rem runtime state of the test goes to a temp folder: the real state/ gates/ logs/ of the bot are never touched
+set "PACX_BOT_HOME=%TEMP%pacx-bot-selftest-home"
 set "PACX_BOT_AUTHBOT=%~dp0fake-authbot"
 set "PACX_BOT_CLAUDE=%~dp0fake-claude.cmd"
 set "PACX_BOT_GEMINI=%~dp0fake-gemini.cmd"
 cd /d "%~dp0.."
-rmdir /s /q state gates logs .generated 2>nul
+if exist "%PACX_BOT_HOME%" rmdir /s /q "%PACX_BOT_HOME%"
 echo === 1. hybrid, T1 case review fails once then passes after the fix round; both stop at Gate 2 ===
 set FAKE_REVIEW_FAIL_ONCE=1
 node bot.mjs run T1 T2 --profile hybrid
@@ -25,12 +27,12 @@ node bot.mjs approve T1 gap
 node bot.mjs run T1 --profile hybrid
 node bot.mjs status
 echo === 5. gemini failing falls back to claude ===
-rmdir /s /q state gates logs .generated 2>nul
+if exist "%PACX_BOT_HOME%" rmdir /s /q "%PACX_BOT_HOME%"
 set "PACX_BOT_GEMINI=%~dp0fake-gemini-fail.cmd"
 node bot.mjs run T3 --profile gemini-max
 node bot.mjs status
 echo === 6. no VPN: preflight BLOCKED stops before the execute job ===
-rmdir /s /q state gates logs .generated 2>nul
+if exist "%PACX_BOT_HOME%" rmdir /s /q "%PACX_BOT_HOME%"
 set "PACX_BOT_GEMINI=%~dp0fake-gemini.cmd"
 node bot.mjs run T4
 node bot.mjs approve T4 gate2
@@ -39,7 +41,7 @@ node bot.mjs run T4
 set FAKE_AUTH_BLOCKED=
 node bot.mjs status
 echo === 7. lanes (Playwright Storefront + Chrome Admin in parallel), doc, close-out ===
-rmdir /s /q state gates logs .generated 2>nul
+if exist "%PACX_BOT_HOME%" rmdir /s /q "%PACX_BOT_HOME%"
 mkdir "%T%\tools" 2>nul
 copy /y "S:\JOB\PACX\PACX\tools\close-task.cmd" "%T%\tools\" >nul
 copy /y "S:\JOB\PACX\PACX\tools\close-task.ps1" "%T%\tools\" >nul
@@ -58,4 +60,4 @@ dir /b "%T%\_to_delete\T5" 2>nul
 type "%T%\outputs\reports\T1\auth-smoke.json" 2>nul
 echo.
 dir /b "%T%\outputs\reports\T1"
-rmdir /s /q state gates logs .generated 2>nul
+if exist "%PACX_BOT_HOME%" rmdir /s /q "%PACX_BOT_HOME%"

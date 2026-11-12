@@ -31,9 +31,12 @@ if (!cfg) { console.error('config/bot.json missing'); process.exit(1); }
 if (process.env.PACX_BOT_ROOT) cfg.pacxRoot = process.env.PACX_BOT_ROOT; // test hook
 if (process.env.PACX_BOT_AUTHBOT) cfg.authBot = { ...cfg.authBot, root: process.env.PACX_BOT_AUTHBOT }; // test hook
 const PACX = cfg.pacxRoot;
+// Runtime data (state, gates, logs, generated prompts) lives in the bot folder; PACX_BOT_HOME moves it (the self-tests
+// use a temp folder so they can never wipe the real state of running tasks).
+const RUN = process.env.PACX_BOT_HOME ? path.resolve(process.env.PACX_BOT_HOME) : HERE;
 const DIRS = {
-  state: path.join(HERE, 'state'), slots: path.join(HERE, 'state', 'slots'), gates: path.join(HERE, 'gates'),
-  logs: path.join(HERE, 'logs'), gen: path.join(HERE, '.generated'), prompts: path.join(HERE, 'prompts'),
+  state: path.join(RUN, 'state'), slots: path.join(RUN, 'state', 'slots'), gates: path.join(RUN, 'gates'),
+  logs: path.join(RUN, 'logs'), gen: path.join(RUN, '.generated'), prompts: path.join(HERE, 'prompts'),
 };
 for (const d of Object.values(DIRS)) fs.mkdirSync(d, { recursive: true });
 
@@ -249,9 +252,13 @@ async function runCliJob(id, key, cliArgs, { outFile, timeoutMin = 30, playwrigh
     return finishJob(id, key, status);
   } finally { if (pw) release(pw); release(sess); }
 }
-const runAuthSmoke = (id, site, key) => runCliJob(id, key,
-  ['smoke', '--site', site, '--flows', cfg.authBot?.smokeFlows || 'login', '--task', id, '--json'],
-  { outFile: path.join(reportDir(id), 'auth-smoke.json'), timeoutMin: cfg.timeoutMinutes.authSmoke });
+const runAuthSmoke = (id, site, key) => {
+  const targetSites = String(site || cfg.defaultSite).split(/[\s,]+/).filter(Boolean);
+  const siteArg = targetSites.length === 4 ? 'all' : targetSites.length === 1 ? targetSites[0] : targetSites.join(',');
+  return runCliJob(id, key,
+    ['smoke', '--site', siteArg, '--flows', cfg.authBot?.smokeFlows || 'login', '--task', id, '--json'],
+    { outFile: path.join(reportDir(id), 'auth-smoke.json'), timeoutMin: cfg.timeoutMinutes.authSmoke * (targetSites.length > 1 ? 2 : 1) });
+};
 
 /**
  * Preflight before a browser execution job: one quick pacx-auth-bot CLI login on the site (~20 s when staging is down).
@@ -259,22 +266,25 @@ const runAuthSmoke = (id, site, key) => runCliJob(id, key,
  * (the execute job will meet and report it). Cached per site for 15 minutes across all bot processes.
  */
 async function preflight(id, site) {
-  const cache = path.join(DIRS.state, 'cache', `preflight-${site}.json`);
-  const c = readJson(cache, null);
-  if (c && Date.now() - c.at < 15 * 60e3) {
-    if (c.overall === 'BLOCKED') throw new Halt('BLOCKED', `preflight ${site}: ${c.reason} (cached ${Math.round((Date.now() - c.at) / 60e3)} min ago)`);
-    return;
+  const targetSites = String(site || cfg.defaultSite).split(/[\s,]+/).filter(Boolean);
+  for (const s of targetSites) {
+    const cache = path.join(DIRS.state, 'cache', `preflight-${s}.json`);
+    const c = readJson(cache, null);
+    if (c && Date.now() - c.at < 15 * 60e3) {
+      if (c.overall === 'BLOCKED') throw new Halt('BLOCKED', `preflight ${s}: ${c.reason} (cached ${Math.round((Date.now() - c.at) / 60e3)} min ago)`);
+      continue;
+    }
+    const A = cfg.authBot || {};
+    const cli = path.join(A.root || '', A.cli || 'dist/cli.js');
+    if (!fs.existsSync(cli)) { log(id, `preflight skipped: ${cli} missing`); continue; }
+    log(id, `preflight ${s}: pacx-auth-bot login-storefront`);
+    const r = spawnSync(process.execPath, [cli, 'login-storefront', '--site', s, '--json'], { cwd: A.root, env: env4child(), encoding: 'utf8', timeout: 180e3, windowsHide: true });
+    let doc = null; try { doc = JSON.parse(r.stdout); } catch {}
+    const res = { at: Date.now(), overall: doc?.overall || (r.status === 2 ? 'BLOCKED' : 'UNKNOWN'), reason: doc?.reason || doc?.results?.[0]?.reason || `exit ${r.status}` };
+    writeJson(cache, res);
+    log(id, `preflight ${s}: ${res.overall} ${res.reason}`);
+    if (res.overall === 'BLOCKED') throw new Halt('BLOCKED', `preflight ${s}: ${res.reason}`);
   }
-  const A = cfg.authBot || {};
-  const cli = path.join(A.root || '', A.cli || 'dist/cli.js');
-  if (!fs.existsSync(cli)) { log(id, `preflight skipped: ${cli} missing`); return; }
-  log(id, `preflight ${site}: pacx-auth-bot login-storefront`);
-  const r = spawnSync(process.execPath, [cli, 'login-storefront', '--site', site, '--json'], { cwd: A.root, env: env4child(), encoding: 'utf8', timeout: 180e3, windowsHide: true });
-  let doc = null; try { doc = JSON.parse(r.stdout); } catch {}
-  const res = { at: Date.now(), overall: doc?.overall || (r.status === 2 ? 'BLOCKED' : 'UNKNOWN'), reason: doc?.reason || doc?.results?.[0]?.reason || `exit ${r.status}` };
-  writeJson(cache, res);
-  log(id, `preflight ${site}: ${res.overall} ${res.reason}`);
-  if (res.overall === 'BLOCKED') throw new Halt('BLOCKED', `preflight ${site}: ${res.reason}`);
 }
 
 /* ---------- PACX LOCK (CLAUDE.md section 4) around shared-file writes ---------- */
@@ -327,7 +337,7 @@ async function reviewCases(id, site) {
   log(id, 'review-cases FAIL -> one fix round');
   need(await runJob(J(id, site, 'cases-merge-fix', 'cases-merge', 'casesMerge', {
     vars: { PART_KEYS: cfg.casePartitions.map((p) => p.key).join(', ') },
-    append: `## Fix round (takes precedence)\nThe independent review failed. Apply every item of \`## Fix list\` in \`outputs/reports/${id}/review-cases-1.md\` to \`project/test-cases/${id}.csv\` and \`cases-notes.md\`. Change nothing the list does not name. Read the CSV back after writing.`,
+    append: `## Fix round (takes precedence)\nThe independent review failed. Apply every item of \`## Fix list\` in \`outputs/reports/${id}/review-cases-1.md\` to \`project/test-cases/${id}.csv\` and \`outputs/reports/${id}/plan.md\` (and update \`{{TASK_DIR}}/lanes.json\` if case numbers changed). Change nothing the list does not name. Read the CSV back after writing.`,
   })));
   need(await runJob(J(id, site, 'review-cases-2', 'review-cases', 'reviewCases', { out })));
   if (verdictOf(out) !== 'PASS') throw new Halt('REVIEW_FAILED', `Case review failed twice: outputs/reports/${id}/review-cases.md. Fix or accept: node bot.mjs approve ${id} review`);
@@ -346,8 +356,12 @@ async function reviewResults(id, site, prefix) {
 
 async function bugsAuditState(id, site, prefix) {
   const td = taskDir(id);
+  const today = saigon().slice(0, 10).replace(/-/g, '');
   const fails = readJson(path.join(td, 'fails.json'), { fails: [] }).fails.slice(0, cfg.maxWorkersPerTask - 1);
-  const jobs = fails.map((f) => runJob(J(id, site, `${prefix}bug-${f.no}`, 'bug', 'bug', { out: path.join(PACX, 'outputs', 'bugs', id, `bug-${f.no}.md`), vars: { CASE_NO: String(f.no) } })));
+  const jobs = fails.map((f) => runJob(J(id, site, `${prefix}bug-${f.no}`, 'bug', 'bug', {
+    out: path.join(PACX, 'outputs', 'bugs', id, `BUG_${today}_case${f.no}.md`),
+    vars: { CASE_NO: String(f.no), TODAY: today },
+  })));
   jobs.push(runJob(J(id, site, `${prefix}audit`, 'audit', 'audit', { out: path.join(reportDir(id), 'report.md') })));
   const rs = await Promise.all(jobs);
   if (!allDone(rs)) throw new Halt('FAILED', firstBad(rs));
@@ -377,11 +391,16 @@ async function executeStage(id, site) {
   if (!sf.length) { need(await runJob(J(id, site, 'execute', 'execute', 'execute', { extras: ['_auth'] }))); return; }
 
   const admin = Array.isArray(lanes.admin) ? lanes.admin : [];
-  const profile = path.resolve(HERE, L.profileRoot || 'state/pw-profiles', site);
-  const vars = { SF_CASES: sf.join(', '), PW_PROFILE: profile, AUTHBOT_CLI: path.join(cfg.authBot.root, cfg.authBot.cli) };
-  log(id, `lanes: Storefront [${sf.join(',')}] in Playwright, Admin [${admin.join(',') || '-'}] in Chrome, in parallel`);
+  const targetSites = String(site || cfg.defaultSite).split(/[\s,]+/).filter(Boolean);
+  const primarySite = targetSites[0] || 'SG';
+  const profile = path.resolve(RUN, L.profileRoot || 'state/pw-profiles', primarySite);
+  const vars = { SF_CASES: sf.join(', '), PW_PROFILE: profile, AUTHBOT_CLI: path.join(cfg.authBot.root, cfg.authBot.cli), SITES: targetSites.join(', ') };
+  log(id, `lanes: Storefront [${sf.join(',')}] in Playwright, Admin [${admin.join(',') || '-'}] in Chrome, in parallel (sites: ${targetSites.join(', ')})`);
   const sfLane = (async () => {
-    await runCliJob(id, 'signin', ['signin', '--site', site, '--profile', profile, '--json'], { timeoutMin: T.signin || 5, playwright: true });
+    for (const s of targetSites) {
+      const p = path.resolve(RUN, L.profileRoot || 'state/pw-profiles', s);
+      await runCliJob(id, `signin-${s}`, ['signin', '--site', s, '--profile', p, '--json'], { timeoutMin: T.signin || 5, playwright: true });
+    }
     return runJob(J(id, site, 'execute-sf', 'execute-sf', 'executeSf', { vars }));
   })();
   const chromeLane = admin.length
@@ -410,14 +429,14 @@ async function pipeline(id, site, fromStage) {
 
   if (run('analyze')) {
     const rs = await Promise.all(modules.map((m) => runJob(J(id, site, `analyze-${m.key}`, 'analyze-worker', 'analyzeWorker',
-      { out: path.join(td, `analysis-${m.key}.md`), vars: { MODULE_KEY: m.key, MODULE_JSON: JSON.stringify(m) } }))));
+      { out: path.join(reportDir(id), 'parts', `analyze-${m.key}.md`), vars: { MODULE_KEY: m.key, MODULE_JSON: JSON.stringify(m) } }))));
     if (!allDone(rs)) throw new Halt(rs.some((r) => r.status.startsWith('BLOCKED')) ? 'BLOCKED' : 'FAILED', firstBad(rs));
     need(await runJob(J(id, site, 'analyze-merge', 'analyze-merge', 'analyzeMerge', { vars: { MODULE_KEYS: modules.map((m) => m.key).join(', ') } })));
   }
 
   if (run('cases')) {
     const rs = await Promise.all(cfg.casePartitions.map((p) => runJob(J(id, site, `cases-${p.key}`, 'cases-worker', 'casesWorker',
-      { out: path.join(td, `cases-${p.key}.csv`), vars: { PART_KEY: p.key, PART_TITLE: p.title } }))));
+      { out: path.join(PACX, 'project', 'test-cases', '_parts', `${id}-${p.key}.csv`), vars: { PART_KEY: p.key, PART_TITLE: p.title } }))));
     if (!allDone(rs)) throw new Halt('FAILED', firstBad(rs));
     need(await runJob(J(id, site, 'cases-merge', 'cases-merge', 'casesMerge', { vars: { PART_KEYS: cfg.casePartitions.map((p) => p.key).join(', ') } })));
   }
@@ -514,25 +533,60 @@ const closeTask = (id, site, includeLocal) => withTask(id, site, async () => {
   throw new Halt('CLOSED', `#${id} closed: files moved to _to_delete/${id}/ (Hugo deletes that folder himself)`);
 });
 
-async function withTask(id, site, fn) {
-  const lock = path.join(DIRS.state, `task-${id}.lock`);
-  if (!tryTake(lock, 6 * 3600e3)) { log(id, 'another session already runs this task, skipped'); return { id, state: 'LOCKED' }; }
+/** D-WS-167 Preflight: checks task-index.md before any action/session. */
+function checkTaskIndexState(id) {
+  const taskIndexFile = path.join(PACX, 'project', 'knowledge', 'task-index.md');
+  if (!fs.existsSync(taskIndexFile)) return null;
+  const lines = fs.readFileSync(taskIndexFile, 'utf8').split(/\r?\n/);
+  const cleanId = String(id).replace(/^#/, '').trim();
+  for (const line of lines) {
+    if (!line.startsWith('|')) continue;
+    const cells = line.split('|').slice(1, -1).map((c) => c.trim());
+    if (cells.length < 4 || /^Task ID$/i.test(cells[0]) || /^-+$/.test(cells[0])) continue;
+    const rowId = cells[0].replace(/^#/, '').trim();
+    if (rowId === cleanId) {
+      const rawState = cells[3] || '';
+      const isClosed = /^CLOSED\b/i.test(rawState);
+      return { id: cleanId, feature: cells[1], rawState, isClosed };
+    }
+  }
+  return null;
+}
+
+async function withTask(id, site, fn, opts = {}) {
+  const cleanId = String(id).replace(/^#/, '').trim();
+  // Preflight D-WS-167: check task-index.md before running
+  if (!opts.reopen && !flag('reopen') && !flag('force')) {
+    const row = checkTaskIndexState(cleanId);
+    if (row?.isClosed) {
+      log(cleanId, `HALT D-WS-167 Preflight: Task #${cleanId} đã ở trạng thái CLOSED trong task-index.md (${row.rawState}). Không tự ý chạy lại.`);
+      return { id: cleanId, state: 'CLOSED', message: `D-WS-167 Preflight: Task #${cleanId} đã CLOSED trong task-index.md (${row.rawState}). Dùng --reopen nếu muốn chạy lại.` };
+    }
+  }
+  const lock = path.join(DIRS.state, `task-${cleanId}.lock`);
+  if (!tryTake(lock, 6 * 3600e3)) { log(cleanId, 'another session already runs this task, skipped'); return { id: cleanId, state: 'LOCKED' }; }
   try {
-    fs.rmSync(stopFlag(id), { force: true });
-    const t = loadTask(id); t.site = site; t.startedAt = now(); t.profile = ai.profileName; saveTask(t);
+    fs.rmSync(stopFlag(cleanId), { force: true });
+    undismissTask(cleanId);
+    const t = loadTask(cleanId);
+    const targetSites = String(site || cfg.defaultSite).split(/[\s,]+/).filter(Boolean);
+    t.site = targetSites.join(', ') || cfg.defaultSite;
+    t.startedAt = now();
+    t.profile = ai.profileName;
+    saveTask(t);
     await fn(t);
   } catch (e) {
-    const t = loadTask(id);
+    const t = loadTask(cleanId);
     if (e instanceof Halt) {
       t.stage = e.state; t.message = e.message; t.history.push({ at: now(), state: e.state, message: e.message }); saveTask(t);
-      log(id, `HALT ${e.state}: ${e.message}`);
-      return { id, state: e.state, message: e.message };
+      log(cleanId, `HALT ${e.state}: ${e.message}`);
+      return { id: cleanId, state: e.state, message: e.message };
     }
     t.stage = 'ERROR'; t.message = String(e.stack || e); saveTask(t);
-    log(id, `ERROR ${e.message}`);
-    return { id, state: 'ERROR', message: e.message };
+    log(cleanId, `ERROR ${e.message}`);
+    return { id: cleanId, state: 'ERROR', message: e.message };
   } finally { try { fs.unlinkSync(lock); } catch {} }
-  return { id, state: 'DONE' };
+  return { id: cleanId, state: 'DONE' };
 }
 
 /* ---------- auto / watch (Q13-Q14: resume unfinished tasks, retest "Ready for Retest") ---------- */
@@ -564,7 +618,7 @@ function inWatchWindow() {
 }
 
 /* ---------- CLI ---------- */
-const localFile = path.join(HERE, 'config', 'ai.local.json');
+const localFile = path.join(RUN, 'config', 'ai.local.json');
 const summary = (res) => { console.log('\n=== SUMMARY ==='); for (const r of res) console.log(`#${r.id}: ${r.state}${r.message ? ' - ' + r.message : ''}`); };
 
 function printStatus() {
@@ -587,7 +641,273 @@ function showAi() {
   for (const r of describe(ai, KIND_META)) console.log(r.kind.padEnd(14) + r.chain);
 }
 
-const site = flag('site') || cfg.defaultSite;
+/** Records one of Hugo's approvals (same file the CLI writes). Returns the gate file name; throws on a bad request. */
+function approveGate(id, what) {
+  const t = loadTask(id);
+  const map = { gate2: 'gate2.approved', review: 'review.accepted', gate5: 'gate5.approved', gap: t.gapRound ? `gap-r${t.gapRound}.approved` : null };
+  if (!map[what]) throw new Error(what === 'gap' ? `no gap cases waiting for #${id}` : `unknown approval '${what}' (gate2|gap|review|gate5)`);
+  fs.writeFileSync(gate(id, map[what]), `${now()}
+`);
+  log(id, `approve ${what} recorded`);
+  return map[what];
+}
+
+/** Starts `bot <args>` as its own background process (= one more parallel session); output goes to logs/session-<name>.log. */
+function spawnSession(name, args) {
+  const out = fs.openSync(path.join(DIRS.logs, `session-${name}.log`), 'a');
+  const child = spawn(process.execPath, [path.join(HERE, 'bot.mjs'), ...args], { cwd: HERE, env: process.env, detached: true, stdio: ['ignore', out, out], windowsHide: true });
+  child.unref(); fs.closeSync(out);
+  return child.pid;
+}
+
+const dismissedFile = () => path.join(DIRS.state, '_dismissed.json');
+function getDismissedIds() {
+  const d = readJson(dismissedFile(), { ids: [] });
+  return new Set(Array.isArray(d?.ids) ? d.ids.map(String) : []);
+}
+function undismissTask(id) {
+  const cleanId = String(id).replace(/^#/, '');
+  const set = getDismissedIds();
+  if (set.delete(cleanId)) writeJson(dismissedFile(), { ids: [...set], updatedAt: now() });
+}
+
+/** Immediately stops any running jobs/session for `<id>` and marks `state/<id>.json` as CLOSED (mid-way abort). */
+function abortTaskNow(id, reason) {
+  const cleanId = String(id).replace(/^#/, '');
+  fs.writeFileSync(stopFlag(cleanId), now());
+  const t = loadTask(cleanId);
+  for (const j of Object.values(t.jobs || {})) {
+    if (j.status === 'RUNNING' || j.status === 'QUEUED') {
+      if (j.pid) { try { killTree(j.pid); } catch {} }
+      if (j.botPid && j.botPid !== process.pid) { try { killTree(j.botPid); } catch {} }
+      j.status = 'STOPPED';
+      j.endedAt = now();
+    }
+  }
+  const sessLock = path.join(DIRS.state, `task-${cleanId}.lock`);
+  const lockInfo = readJson(sessLock, null);
+  if (lockInfo?.pid && lockInfo.pid !== process.pid) { try { killTree(lockInfo.pid); } catch {} }
+  try { fs.unlinkSync(sessLock); } catch {}
+
+  const msg = String(reason || 'Đã đóng ngang (huỷ giữa chừng bởi Hugo)').trim();
+  t.stage = 'CLOSED';
+  t.message = msg;
+  t.history = Array.isArray(t.history) ? t.history : [];
+  t.history.push({ at: now(), state: 'CLOSED', message: msg });
+  saveTask(t);
+  log(cleanId, `abort/force-close mid-way -> CLOSED (${msg})`);
+  return t;
+}
+
+/** Stops any running processes for `<id>` and deletes all local bot files (`state/<id>.json`, `logs/<id>`, `gates/<id>.*`, `.generated/<id>.*`) from disk.
+ * If `purgePacx` is true, also removes `_to_delete/<id>` and `outputs/reports/<id>` in the PACX repository. */
+function deleteTaskFilesNow(id, purgePacx = false) {
+  const cleanId = String(id).replace(/^#/, '');
+  if (!/^[A-Za-z0-9_-]{1,16}$/.test(cleanId)) throw new Error('ID task không hợp lệ');
+  // 1. Kill any running processes for this task first
+  if (fs.existsSync(stateFile(cleanId))) {
+    const t = loadTask(cleanId);
+    for (const j of Object.values(t.jobs || {})) {
+      if (j.pid) { try { killTree(j.pid); } catch {} }
+      if (j.botPid && j.botPid !== process.pid) { try { killTree(j.botPid); } catch {} }
+    }
+  }
+  const sessLock = path.join(DIRS.state, `task-${cleanId}.lock`);
+  const lockInfo = readJson(sessLock, null);
+  if (lockInfo?.pid && lockInfo.pid !== process.pid) { try { killTree(lockInfo.pid); } catch {} }
+
+  // 2. Remove state/<id>.json, locks, logs/<id>, gates/<id>.*, .generated/<id>.*
+  const removed = [];
+  const rmFile = (p, label) => {
+    if (fs.existsSync(p)) {
+      try { fs.rmSync(p, { recursive: true, force: true }); removed.push(label); } catch {}
+    }
+  };
+  rmFile(stateFile(cleanId), `state/${cleanId}.json`);
+  rmFile(sessLock, `state/task-${cleanId}.lock`);
+  rmFile(path.join(DIRS.state, 'close', cleanId), `state/close/${cleanId}`);
+  rmFile(path.join(DIRS.logs, cleanId), `logs/${cleanId}/`);
+  rmFile(path.join(DIRS.logs, `session-${cleanId}.log`), `logs/session-${cleanId}.log`);
+
+  if (fs.existsSync(DIRS.gates)) {
+    for (const f of fs.readdirSync(DIRS.gates)) {
+      if (f.startsWith(`${cleanId}.`)) rmFile(path.join(DIRS.gates, f), `gates/${f}`);
+    }
+  }
+  if (fs.existsSync(DIRS.gen)) {
+    for (const f of fs.readdirSync(DIRS.gen)) {
+      if (f.startsWith(`${cleanId}.`)) rmFile(path.join(DIRS.gen, f), `.generated/${f}`);
+    }
+  }
+
+  // Optional: Purge PACX staged folder if requested
+  if (purgePacx && PACX && fs.existsSync(PACX)) {
+    rmFile(path.join(PACX, '_to_delete', cleanId), `PACX/_to_delete/${cleanId}`);
+    rmFile(path.join(PACX, 'outputs', 'reports', cleanId), `PACX/outputs/reports/${cleanId}`);
+    rmFile(path.join(PACX, 'outputs', 'evidence', cleanId), `PACX/outputs/evidence/${cleanId}`);
+    rmFile(path.join(PACX, 'outputs', 'bugs', cleanId), `PACX/outputs/bugs/${cleanId}`);
+  }
+
+  // 3. Record in state/_dismissed.json so open rows in PACX task-index.md do not re-surface until run again
+  const set = getDismissedIds();
+  set.add(cleanId);
+  writeJson(dismissedFile(), { ids: [...set], updatedAt: now() });
+
+  log(cleanId, `deleted local task files from machine: ${removed.join(', ') || '(dismissed from index)'}`);
+  return removed;
+}
+
+/** Dashboard buttons (POST /api/action). Each action does exactly what the matching bot command does. */
+function dashboardAction(o = {}) {
+  const idOk = (x) => /^[A-Za-z0-9_-]{1,16}$/.test(String(x ?? ''));
+  const siteOk = (x) => ['SG', 'MY', 'TH', 'PH'].includes(x);
+  if (o.action === 'run') {
+    const ids = [...new Set((Array.isArray(o.ids) ? o.ids : []).map(String))];
+    const rawSites = Array.isArray(o.sites) && o.sites.length
+      ? o.sites
+      : String(o.site || cfg.defaultSite).split(/[\s,]+/).filter(Boolean);
+    const sites = [...new Set(rawSites.map((s) => String(s).toUpperCase()))];
+    if (!ids.length || ids.length > 8 || !ids.every(idOk)) throw new Error('ID task không hợp lệ (tối đa 8 ID, chỉ chữ và số)');
+    if (!sites.length || !sites.every(siteOk)) throw new Error('Các site phải thuộc SG, MY, TH, PH');
+
+    // Preflight D-WS-167: check if any requested task is already CLOSED in task-index.md
+    if (!o.reopen && !o.force) {
+      const closedTasks = [];
+      for (const id of ids) {
+        const row = checkTaskIndexState(id);
+        if (row?.isClosed) closedTasks.push(`#${id} (${row.rawState})`);
+      }
+      if (closedTasks.length) {
+        throw new Error(`D-WS-167 Preflight: Task ${closedTasks.join(', ')} đã ở trạng thái CLOSED trong task-index.md. Dừng lại để tránh ghi đè file. Hãy xác nhận re-open nếu muốn chạy lại.`);
+      }
+    }
+
+    const siteArg = sites.join(',');
+    const siteLabel = sites.join(', ');
+    for (const id of ids) {
+      undismissTask(id);
+      const pid = spawnSession(id, ['run', id, '--site', siteArg]);
+      log(id, `dashboard: run --site ${siteLabel} (session pid ${pid})`);
+    }
+    return { message: `Đã mở ${ids.length} phiên: ${ids.map((x) => '#' + x).join(', ')} trên site [${siteLabel}]. Các phiên dùng chung slot.` };
+  }
+  if (o.action === 'approve') {
+    if (!idOk(o.id)) throw new Error('ID task không hợp lệ');
+    const id = String(o.id), t = loadTask(id);
+    approveGate(id, String(o.what));
+    const targetSites = String(t.site || cfg.defaultSite).split(/[\s,]+/).filter(Boolean);
+    const validSites = targetSites.filter(siteOk);
+    const s = validSites.length ? validSites.join(',') : cfg.defaultSite;
+    const pid = spawnSession(id, ['run', id, '--site', s]);
+    log(id, `dashboard: approve ${o.what}, continue (session pid ${pid})`);
+    return { message: `Đã ghi duyệt ${o.what} cho #${id} và chạy tiếp (site [${validSites.join(', ') || s}]).` };
+  }
+  if (o.action === 'stop') {
+    if (!idOk(o.id)) throw new Error('ID task không hợp lệ');
+    fs.writeFileSync(stopFlag(String(o.id)), now());
+    log(String(o.id), 'dashboard: STOP flag set');
+    return { message: `Đã đặt cờ dừng cho #${o.id}: các sub agent đang chạy sẽ bị tắt trong vài giây.` };
+  }
+  if (o.action === 'abort') {
+    if (!idOk(o.id)) throw new Error('ID task không hợp lệ');
+    abortTaskNow(String(o.id), o.reason);
+    return { message: `Đã đóng ngang #${o.id}: dừng toàn bộ sub-agent và chuyển trạng thái sang CLOSED.` };
+  }
+  if (o.action === 'delete') {
+    const rawIds = Array.isArray(o.ids) ? o.ids : o.id ? [o.id] : [];
+    const ids = [...new Set(rawIds.map((x) => String(x ?? '').replace(/^#/, '')))].filter(idOk);
+    if (!ids.length) throw new Error('Cần cung cấp ít nhất một ID task hợp lệ');
+    const purgePacx = Boolean(o.purgePacx);
+    let totalRemoved = 0;
+    for (const id of ids) {
+      const removed = deleteTaskFilesNow(id, purgePacx);
+      totalRemoved += removed.length;
+    }
+    return { message: `Đã xóa hoàn toàn dữ liệu của ${ids.length} task (${ids.map((x) => '#' + x).join(', ')}) khỏi máy.` };
+  }
+  if (o.action === 'delete-closed' || o.action === 'delete-all-closed') {
+    const tasks = listTasks();
+    const closedIds = tasks.filter((t) => ['CLOSED', 'DONE'].includes(String(t.stage || '').toUpperCase())).map((t) => String(t.id));
+    if (!closedIds.length) return { message: 'Không có task nào đang ở trạng thái CLOSED / DONE để xóa.' };
+    const purgePacx = Boolean(o.purgePacx);
+    for (const id of closedIds) {
+      deleteTaskFilesNow(id, purgePacx);
+    }
+    return { message: `Đã xóa sạch toàn bộ ${closedIds.length} task đã CLOSED (${closedIds.map((x) => '#' + x).join(', ')}) khỏi máy.` };
+  }
+  if (o.action === 'set-ai') {
+    const local = readJson(localFile, {});
+    const kinds = [...new Set([
+      ...Object.keys(KIND_META),
+      ...Object.keys(ai.base?.profiles?.claude?.assign || {}),
+      'analyzeWorker', 'casesWorker', 'retestPlan', 'doc', 'state', 'close',
+    ])];
+    if (o.profile) {
+      const pName = String(o.profile).trim();
+      if (!ai.base.profiles[pName]) throw new Error(`Profile không hợp lệ: ${pName}`);
+      local.profile = pName;
+      if (o.clearAssign) delete local.assign;
+      writeJson(localFile, local);
+      try { ai = loadAi(HERE, argv); } catch {}
+      log('ai', `dashboard: switched AI profile -> ${pName}`);
+      return { message: `Đã chuyển AI Profile hoạt động sang "${pName}"${o.clearAssign ? ' (xoá override riêng)' : ''}.` };
+    }
+    if (o.kind) {
+      const k = String(o.kind).trim();
+      const spec = String(o.spec || '').trim();
+      if (k !== 'all' && k !== 'reset' && !kinds.includes(k)) throw new Error(`Job kind không hợp lệ: ${k}`);
+      if (k === 'reset' || spec === 'reset' || spec === '') {
+        if (k === 'all' || k === 'reset') delete local.assign;
+        else if (local.assign) delete local.assign[k];
+        writeJson(localFile, local);
+        try { ai = loadAi(HERE, argv); } catch {}
+        log('ai', `dashboard: reset AI override (${k})`);
+        return { message: `Đã khôi phục cấu hình AI mặc định theo Profile (${ai.profileName}).` };
+      }
+      local.assign ??= {};
+      const parsedSpec = spec.includes(',') ? spec.split(',').map((s) => s.trim()).filter(Boolean) : spec;
+      for (const targetKind of k === 'all' ? kinds : [k]) {
+        local.assign[targetKind] = parsedSpec;
+      }
+      writeJson(localFile, local);
+      try { ai = loadAi(HERE, argv); } catch {}
+      log('ai', `dashboard: set AI ${k} = ${spec}`);
+      return { message: `Đã chỉnh model AI cho "${k}" thành "${spec}".` };
+    }
+    throw new Error('Thiếu tham số profile hoặc kind cho set-ai');
+  }
+  if (o.action === 'smoke-quick' || o.action === 'smoke-full') {
+    const mode = o.action === 'smoke-full' ? 'full' : 'quick';
+    fetch(`http://127.0.0.1:3000/api/smoke?mode=${mode}`, { method: 'POST', signal: AbortSignal.timeout(2500) })
+      .catch(() => {
+        const authCli = path.join(cfg.authBot?.root || 'S:\\pacx-auth-bot', cfg.authBot?.cli || 'dist/cli.js');
+        if (fs.existsSync(authCli)) {
+          const cliArgs = mode === 'full' ? [authCli, 'matrix', '--site', 'all', '--parallel'] : [authCli, 'smoke', '--site', 'all', '--flows', 'login,cart', '--parallel'];
+          spawn(process.execPath, cliArgs, { cwd: path.dirname(path.dirname(authCli)), detached: true, stdio: 'ignore', windowsHide: true }).unref();
+        }
+      });
+    log('smoke', `dashboard: triggered ${mode}`);
+    return { message: mode === 'full' ? 'Đã kích hoạt Full Smoke Matrix 4 Sites (Login + Đăng ký + Pay + Regression)...' : 'Đã kích hoạt Smoke Nhanh + Regression Specs cho 4 Sites...' };
+  }
+  if (o.action === 'accounts-check' || o.action === 'gateway-intel') {
+    const authRoot = cfg.authBot?.root || 'S:\\pacx-auth-bot';
+    const authCli = path.join(authRoot, cfg.authBot?.cli || 'dist/cli.js');
+    if (!fs.existsSync(authCli)) throw new Error('Chưa build CLI của pacx-auth-bot');
+    spawn(process.execPath, [authCli, o.action], { cwd: authRoot, detached: true, stdio: 'ignore', windowsHide: true }).unref();
+    log('auth-bot', `dashboard: triggered ${o.action}`);
+    return { message: o.action === 'accounts-check' ? 'Đang kiểm tra toàn bộ tài khoản Vault 4 site...' : 'Đang đối chiếu thẻ test chính thức Stripe & Xendit...' };
+  }
+  throw new Error('action phải là run, approve, stop, abort, delete, set-ai, smoke-quick, smoke-full, accounts-check hoặc gateway-intel');
+}
+const dashCtx = () => {
+  try { ai = loadAi(HERE, argv); } catch {}
+  return { HERE, RUN, cfg, listTasks, readPacxLock, pidAlive, profileName: ai.profileName, act: dashboardAction };
+};
+
+const rawSite = flag('site') || cfg.defaultSite;
+const parsedSites = String(rawSite).split(/[\s,]+/).filter(Boolean).map((s) => s.toUpperCase());
+const validSites = parsedSites.filter((s) => ['SG', 'MY', 'TH', 'PH'].includes(s));
+const site = validSites.length ? validSites.join(', ') : cfg.defaultSite;
 if (cmd === 'run') {
   if (!positional.length) { console.error('usage: run <ID> [<ID> ...] [--site SG] [--from stage] [--profile p] [--ai kind=spec]'); process.exit(2); }
   summary(await Promise.all(positional.map((id) => runTask(id, site, flag('from')))));
@@ -605,7 +925,7 @@ if (cmd === 'run') {
   const every = (cfg.watch?.intervalMinutes || 30) * 60e3;
   // the live dashboard runs inside the watch process (skipped quietly if another one already serves the port)
   const dport = cfg.dashboard?.port || 3900;
-  startDashboard({ HERE, cfg, listTasks, readPacxLock, pidAlive, profileName: ai.profileName }, dport, cfg.dashboard?.refreshSeconds || 3)
+  startDashboard(dashCtx(), dport, cfg.dashboard?.refreshSeconds || 3)
     .on('listening', () => log('watch', `dashboard: http://127.0.0.1:${dport}/`))
     .on('error', () => log('watch', `dashboard port ${dport} busy, not started here`));
   log('watch', `started: every ${every / 60e3} min, days ${cfg.watch?.days}, ${cfg.watch?.startHour}:00-${cfg.watch?.endHour}:00 (UTC+${cfg.watch?.utcOffsetHours})`);
@@ -620,12 +940,41 @@ if (cmd === 'run') {
   if (!id || !scope.length) { console.error('usage: doc <ID> <section / scope Hugo assigns>   e.g. bot doc 350 "4.3 Domain renewal"'); process.exit(2); }
   summary([await docTask(id, site, scope.join(' '))]);
 } else if (cmd === 'close') {
-  const [id] = positional;
-  if (!id) { console.error('usage: close <ID> [--include-local-evidence]   (only after Hugo confirms the task is closed)'); process.exit(2); }
-  summary([await closeTask(id, site, rest.includes('--include-local-evidence'))]);
+  const [id, ...reasonParts] = positional;
+  if (!id) { console.error('usage: close <ID> [--force] [--include-local-evidence]   (--force closes mid-way without requiring Playbook 08)'); process.exit(2); }
+  if (rest.includes('--force') || rest.includes('--abort')) {
+    abortTaskNow(id, reasonParts.join(' '));
+    console.log(`#${id}: force-closed mid-way -> CLOSED`);
+  } else {
+    summary([await closeTask(id, site, rest.includes('--include-local-evidence'))]);
+  }
+} else if (cmd === 'abort') {
+  const [id, ...reasonParts] = positional;
+  if (!id) { console.error('usage: abort <ID> [reason]   (stop running jobs and mark task as CLOSED mid-way)'); process.exit(2); }
+  abortTaskNow(id, reasonParts.join(' '));
+  console.log(`#${id}: aborted mid-way -> CLOSED`);
+} else if (cmd === 'delete' || cmd === 'rm') {
+  const purgePacx = rest.includes('--purge-pacx');
+  const allClosed = rest.includes('--closed') || rest.includes('--all-closed');
+  if (allClosed) {
+    const tasks = listTasks();
+    const closedIds = tasks.filter((t) => ['CLOSED', 'DONE'].includes(String(t.stage || '').toUpperCase())).map((t) => String(t.id));
+    if (!closedIds.length) { console.log('Không có task nào đang ở trạng thái CLOSED / DONE.'); process.exit(0); }
+    for (const id of closedIds) {
+      const removed = deleteTaskFilesNow(id, purgePacx);
+      console.log(`#${id}: deleted (${removed.join(', ') || 'dismissed'})${purgePacx ? ' (PACX purged)' : ''}`);
+    }
+    console.log(`Đã xóa hoàn tất ${closedIds.length} task đã CLOSED.`);
+  } else {
+    if (!positional.length) { console.error('usage: delete <ID> [<ID> ...] [--closed] [--purge-pacx]'); process.exit(2); }
+    for (const id of positional) {
+      const removed = deleteTaskFilesNow(id, purgePacx);
+      console.log(`#${id}: deleted (${removed.join(', ') || 'dismissed'})${purgePacx ? ' (PACX purged)' : ''}`);
+    }
+  }
 } else if (cmd === 'dashboard') {
   const port = Number(flag('port')) || cfg.dashboard?.port || 3900;
-  startDashboard({ HERE, cfg, listTasks, readPacxLock, pidAlive, profileName: ai.profileName }, port, cfg.dashboard?.refreshSeconds || 3)
+  startDashboard(dashCtx(), port, cfg.dashboard?.refreshSeconds || 3)
     .on('error', (e) => { console.error(`dashboard: ${e.code === 'EADDRINUSE' ? `port ${port} is in use (already running? open http://127.0.0.1:${port}/)` : e.message}`); process.exit(1); });
   const url = `http://127.0.0.1:${port}/`;
   console.log(`dashboard: ${url}  (live, Ctrl+C to stop)`);
@@ -639,11 +988,9 @@ if (cmd === 'run') {
   }
 } else if (cmd === 'approve') {
   const [id, what] = positional;
-  const t = id ? loadTask(id) : {};
-  const map = { gate2: 'gate2.approved', review: 'review.accepted', gate5: 'gate5.approved', gap: t.gapRound ? `gap-r${t.gapRound}.approved` : null };
   if (what === 'login') { console.log('Login is done by the pacx-auth-bot extension now; after fixing a NEED_LOGIN just run the task again.'); process.exit(0); }
-  if (!id || !map[what]) { console.error(`usage: approve <ID> gate2|gap|review|gate5${what === 'gap' ? '  (no gap cases waiting for this task)' : ''}`); process.exit(2); }
-  fs.writeFileSync(gate(id, map[what]), `${now()}\n`);
+  try { if (!id) throw new Error('missing ID'); approveGate(id, what); }
+  catch (e) { console.error(`usage: approve <ID> gate2|gap|review|gate5  (${e.message})`); process.exit(2); }
   console.log(`#${id}: ${what} recorded. Continue: node bot.mjs run ${id}`);
 } else if (cmd === 'status') {
   printStatus();

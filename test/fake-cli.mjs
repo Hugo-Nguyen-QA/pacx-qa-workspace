@@ -31,6 +31,14 @@ let p = ''; process.stdin.on('data', (d) => (p += d)); process.stdin.on('end', (
   }
   const rp = /^r(\d+)-retest-plan$/.exec(key);
   if (rp) w(path.join(td, `retest-r${rp[1]}.json`), { round: Number(rp[1]), rerun: [2], neighbours: [1, 3], regression: [], gapCases: 1 });
-  console.log(JSON.stringify({ type: 'result', key, total_cost_usd: 0.01, usage: { input_tokens: 1000, output_tokens: 200 } }));
-  setTimeout(() => w(st, 'DONE'), Number(process.env.FAKE_SLOW || 200));
+  // a few stream-json lines like the real CLI, so the dashboard can show what the sub agent is doing
+  const say = (content) => console.log(JSON.stringify({ type: 'assistant', message: { content } }));
+  say([{ type: 'tool_use', name: 'Read', input: { file_path: 'S:/JOB/PACX/PACX/CLAUDE.md' } }]);
+  say([{ type: 'tool_use', name: 'Grep', input: { pattern: 'checkout', path: 'project/source/pi-ecom-system/storefront' } }]);
+  say([{ type: 'text', text: `Working on ${key}` }, { type: 'tool_use', name: /execute|sheet|plan/.test(key) ? 'mcp__claude-in-chrome__navigate' : 'Read', input: { url: 'https://www.sg.net/pacx/', file_path: `outputs/reports/${id}/${key}.md` } }]);
+  const slow = Number(process.env.FAKE_SLOW || 200);
+  setTimeout(() => {
+    console.log(JSON.stringify({ type: 'result', key, total_cost_usd: 0.01, usage: { input_tokens: 1000, output_tokens: 200 } }));
+    w(st, 'DONE');
+  }, slow);
 });

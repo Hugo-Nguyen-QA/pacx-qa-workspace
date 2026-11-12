@@ -2,11 +2,15 @@
 Rule files: `rules/06-test-cases.md`, style guide. Inputs: `project/test-cases/_parts/{{ID}}-<key>.csv` for keys: {{PART_KEYS}}, plus `outputs/reports/{{ID}}/analysis.md`.
 
 Steps
-1. Merge, dedup (REUSE/UPDATE/MERGE/NEW against existing `project/test-cases/*.csv`; never change existing cases of other tasks), drop weak cases.
-2. Order per CLAUDE.md section 16: preconditions and valid first, then special, then error/unexpected, related smoke last (about 1/3 of set at most). Every case carries the full navigation path. Renumber 1..N.
-3. Verify the CSV: exactly 12 columns, controlled values only (Severity Critical|High|Medium|Low, Result Test Pass|Fail|Pending|Blocked, Status Closed|Open|In Progress|Ready for Retest), no empty Expected.
-4. Write `project/test-cases/{{ID}}.csv` and `outputs/reports/{{ID}}/plan.md`: counts of REUSE/UPDATE/MERGE/NEW, technique per case, coverage gaps, assumptions to list at Gate 2, any `POTENTIAL EXISTING TEST CASE ISSUE` (report only).
-
-5. Lanes (pipeline-rules 0b, hybrid): in `plan.md` add `Lane: Storefront` or `Lane: Admin` per case. Storefront = only Storefront pages (no Admin Portal, no Sheet, no Drive, no e-mail inbox, no card entry). Then write `{{TASK_DIR}}\lanes.json` exactly: `{"storefront":[1,2,5],"admin":[3,4]}` (every case number in exactly one list; unsure = admin).
+1. Merge, dedup (`TC-12`: classify REUSE/UPDATE/MERGE/NEW against existing `project/test-cases/*.csv`; never change existing cases of other tasks), drop weak or duplicate cases (`TC-16`).
+2. Order per CLAUDE.md section 16 and `TC-11`/`TC-14`: `Backend Function` cases first, then Frontend cases; within each group order preconditions & valid first, then special/edge, then error/unexpected, and related smoke last (at most ~1/3 of the set, `TC-17`). Every case carries the full navigation path. Renumber `1..N` (`TC-05`).
+3. Verify every row against `tools/pipeline/reviewer-checklist.md` section 2:
+   - `TC-04` / `TC-06`: Exactly 12 columns; controlled values only (`Severity`: `Critical|High|Medium|Low` set on every `Pending` or `Fail` row, blank ONLY when `Result Test = Pass`; `Result Test`: `Pass|Fail|Pending|Blocked`; `Status`: `Closed|Open|In Progress|Ready for Retest`).
+   - `TC-07`: Every `Test Description` starts with `"Validate "`; every `Expected Result` starts with `"The system should "` or `"The API should return "`.
+   - `TC-08`: Every `Test Scenario` is a 1-2 sentence narrative (actor first, full navigation path) with NO `"Precondition:"`, `"Steps:"`, `"Verify:"` labels and NO numbered lists (`1.`, `2.`).
+   - `TC-09` / `TC-10`: No real PII; no internal tags (`[NEEDS VERIFICATION]`, `EXEC:`, `MISMATCH`) inside CSV cells.
+   - `TC-18`: Multi-Organization corporate isolation + Individual regression cases included when touching Orders, Invoices, Subscriptions/Payment history, or Credit.
+4. Write `project/test-cases/{{ID}}.csv` and `outputs/reports/{{ID}}/plan.md` (`TC-26`): counts and table of REUSE/UPDATE/MERGE/NEW (`TC-12`), technique per case (`TC-15`: EP, BVA, Decision Table, State Transition, White-Box Gap), AC & white-box coverage mapping (`TC-13`), Adjacent-area IN/OUT summary (`TC-17`), assumptions to list at Gate 2, and any `POTENTIAL EXISTING TEST CASE ISSUE` (report only).
+5. Lanes (pipeline-rules 0b, hybrid): in `outputs/reports/{{ID}}/plan.md` add `Lane: Storefront` or `Lane: Admin` per case. Storefront = only Storefront pages (no Admin Portal, no Sheet, no Drive, no e-mail inbox, no card entry). Then write `{{TASK_DIR}}\lanes.json` exactly: `{"storefront":[1,2,5],"admin":[3,4]}` (every case number in exactly one list; unsure = admin).
 
 Outputs: `project/test-cases/{{ID}}.csv`, `outputs/reports/{{ID}}/plan.md`, `{{TASK_DIR}}\lanes.json`, `{{STATUS_FILE}}`.

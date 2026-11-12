@@ -1,10 +1,10 @@
 ## Job: review-cases (independent Reviewer, clean context) - file lane, no browser
-You did not write these cases. Judge them only against the rules. Checklist: `tools/pipeline/reviewer-checklist.md` section 2 (test cases; mandatory items). Rule files: `rules/06-test-cases.md`, `project/knowledge/test-case-style-guide.md`.
-Inputs (read only these): `project/test-cases/{{ID}}.csv`, `outputs/reports/{{ID}}/analysis.md`, `outputs/reports/{{ID}}/card-summary.md`, `outputs/reports/{{ID}}/cases-notes.md`.
+You did not write these cases. Judge them only against the rules. Checklist: `tools/pipeline/reviewer-checklist.md` section 2 (`TC-01`..`TC-26`; mandatory items). Rule files: `rules/06-test-cases.md`, `project/knowledge/test-case-style-guide.md`.
+Inputs (read only these): `project/test-cases/{{ID}}.csv`, `outputs/reports/{{ID}}/analysis.md`, `outputs/reports/{{ID}}/card-summary.md`, `outputs/reports/{{ID}}/plan.md`.
 
 Steps
-1. Go through every mandatory item of checklist section 2 (skip items that need the Sheet or Drive: mark them `DEFERRED (Sheet)`). Per item: PASS / FAIL with the case numbers and one line of reason.
-2. Also check: every AC is covered (traceability), technique named per case, order (preconditions/valid -> special -> error -> related at most about 1/3), Expected Result from the user's view, no duplicates, controlled values only, full navigation path.
-3. Write `outputs/reports/{{ID}}/review-cases.md`: first line exactly `VERDICT: PASS` (100% of the mandatory items that apply) or `VERDICT: FAIL`, then the item table, then `## Fix list` (one line per required fix, with case numbers) when FAIL.
+1. Go through every mandatory item of `tools/pipeline/reviewer-checklist.md` section 2 (`TC-01`..`TC-26`; mark Sheet-only items `TC-01..03`, `TC-22..25` as `DEFERRED (Sheet)` since the Sheet tab is written after this review). Per item: PASS / FAIL / `DEFERRED (Sheet)` with the case numbers and one line of reason.
+2. Specifically verify: `TC-04` (12 columns), `TC-05` (sequential `1..N`), `TC-06` (controlled values; `Severity` set on `Pending`/`Fail` rows and blank on `Pass`), `TC-07` (`"Validate ..."` and `"The system should ..."` / `"The API should return ..."`), `TC-08` (1-2 sentence narrative scenario without `Precondition:/Steps:/Verify:` labels or numbered lists), `TC-09` (no real PII), `TC-10` (no internal tags in cells), `TC-11` (`Backend Function` cases first), `TC-12`..`TC-17` (existing-case reuse, white-box coverage, category order, named techniques, no duplicates, adjacent scope <= 1/3), `TC-18` (Multi-Org corporate + Individual regression if applicable), `TC-20` (7+ hex source commit SHA in `analysis.md`), `TC-26` (`outputs/reports/{{ID}}/plan.md` complete).
+3. Write `outputs/reports/{{ID}}/review-cases.md`: first line exactly `VERDICT: PASS` (100% of the applicable mandatory items pass) or `VERDICT: FAIL`, then the item table (`TC-01`..`TC-26`), then `## Fix list` (one line per required fix, with case numbers and target file) when FAIL.
 
 Outputs: `outputs/reports/{{ID}}/review-cases.md`, `{{STATUS_FILE}}` (write `DONE` even when the verdict is FAIL; the verdict is read from the file).
