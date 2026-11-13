@@ -149,6 +149,11 @@ async function runAttempt(job, agent, prompt, statusFile, timeoutMs) {
   if (fs.existsSync(statusFile)) return fs.readFileSync(statusFile, 'utf8').trim().split(/\r?\n/)[0];
   if (timedOut) return `FAILED: timeout ${job.timeoutMin} min`;
   if (fs.existsSync(stopFlag(id))) return 'STOPPED';
+  if (code !== 0) {
+    let errHint = '';
+    try { errHint = fs.readFileSync(path.join(outDir, `${tag}.err.txt`), 'utf8').trim().split(/\r?\n/).slice(-3).join(' | '); } catch {}
+    if (errHint) log(id, `${key}: ${agent.provider} exit ${code} stderr: ${errHint.slice(0, 240)}`);
+  }
   return code !== 0 ? `FAILED: ${agent.provider} exit ${code}` : 'FAILED: no status file written';
 }
 
@@ -278,8 +283,8 @@ const runAuthSmoke = (id, site, key) => {
 
 const STAGING_PROBE_URLS = {
   SG: 'https://www.sg.net/pacx/',
-  MY: 'https://my-pacx.sg.net/pacx/',
-  TH: 'https://th-pacx.sg.net/pacx/',
+  MY: 'https://my-pacx.sg.net/',
+  TH: 'https://th-pacx.sg.net/',
   PH: 'http://ph-pacx.sg.net/pacx/',
 };
 
@@ -898,6 +903,19 @@ function dashboardAction(o = {}) {
     }
     return { message: `Đã mở ${ids.length} phiên: ${ids.map((x) => '#' + x).join(', ')} trên site [${siteLabel}]. Các phiên dùng chung slot.` };
   }
+  if (o.action === 'qa-suite') {
+    // Smoke / regression of the 4 sites through pacx-auth-bot (same as `npm run qa:smoke` / `qa:regression` there)
+    const suite = String(o.suite || '');
+    if (!['smoke', 'regression'].includes(suite)) throw new Error('suite phải là smoke hoặc regression');
+    const sites = [...new Set((Array.isArray(o.sites) && o.sites.length ? o.sites : ['all']).map((s) => String(s).toUpperCase()))];
+    if (!(sites.length === 1 && sites[0] === 'ALL') && !sites.every(siteOk)) throw new Error('Các site phải thuộc SG, MY, TH, PH');
+    const cli = path.join(cfg.authBot?.root || 'S:\pacx-auth-bot', cfg.authBot?.cli || 'dist/cli.js');
+    if (!fs.existsSync(cli)) throw new Error('auth-bot CLI chưa build: ' + cli);
+    const child = spawn(process.execPath, [cli, suite, '--site', sites.join(',').toLowerCase() === 'all' ? 'all' : sites.join(','), '--parallel'], { cwd: path.dirname(path.dirname(cli)), detached: true, stdio: 'ignore', windowsHide: true });
+    child.unref();
+    log('-', `dashboard: ${suite} sites=${sites.join(',')} (pid ${child.pid})`);
+    return { message: `Đã chạy ${suite} trên [${sites.join(', ')}] (pid ${child.pid}). Regression ghi ma trận vào tab Bot đồng hành; smoke chỉ in ra log của auth-bot, không ghi đè ma trận.` };
+  }
   if (o.action === 'approve') {
     if (!idOk(o.id)) throw new Error('ID task không hợp lệ');
     const id = String(o.id), t = loadTask(id);
@@ -983,25 +1001,43 @@ function dashboardAction(o = {}) {
     }
     throw new Error('Thiếu tham số profile hoặc kind cho set-ai');
   }
+  const dashBgTasks = dashboardAction._bgTasks || (dashboardAction._bgTasks = new Map());
+  const isBgBusy = (key, cooldownMs = 15000) => {
+    const prev = dashBgTasks.get(key);
+    if (!prev) return null;
+    if (prev.pid && pidAlive(prev.pid)) return `Tác vụ "${key}" đang chạy (PID ${prev.pid}) — bỏ qua kích hoạt trùng.`;
+    if (Date.now() - prev.at < cooldownMs) return `Lệnh "${key}" vừa được kích hoạt cách đây ${Math.ceil((Date.now() - prev.at) / 1000)}s — vui lòng chờ giây lát.`;
+    return null;
+  };
   if (o.action === 'smoke-quick' || o.action === 'smoke-full') {
     const mode = o.action === 'smoke-full' ? 'full' : 'quick';
+    const busyMsg = isBgBusy(o.action, 20000);
+    if (busyMsg) return { message: busyMsg };
+    const entry = { at: Date.now(), pid: null };
+    dashBgTasks.set(o.action, entry);
     fetch(`http://127.0.0.1:3000/api/smoke?mode=${mode}`, { method: 'POST', signal: AbortSignal.timeout(2500) })
       .catch(() => {
         const authCli = path.join(cfg.authBot?.root || 'S:\\pacx-auth-bot', cfg.authBot?.cli || 'dist/cli.js');
         if (fs.existsSync(authCli)) {
           const cliArgs = mode === 'full' ? [authCli, 'matrix', '--site', 'all', '--parallel'] : [authCli, 'smoke', '--site', 'all', '--flows', 'login,cart', '--parallel'];
-          spawn(process.execPath, cliArgs, { cwd: path.dirname(path.dirname(authCli)), detached: true, stdio: 'ignore', windowsHide: true }).unref();
+          const child = spawn(process.execPath, cliArgs, { cwd: path.dirname(path.dirname(authCli)), detached: true, stdio: 'ignore', windowsHide: true });
+          entry.pid = child.pid;
+          child.unref();
         }
       });
     log('smoke', `dashboard: triggered ${mode}`);
-    return { message: mode === 'full' ? 'Đã kích hoạt Full Smoke Matrix 4 Sites (Login + Đăng ký + Pay + Regression)...' : 'Đã kích hoạt Smoke Nhanh + Regression Specs cho 4 Sites...' };
+    return { message: mode === 'full' ? 'Đã kích hoạt Full Smoke Matrix 4 Sites (Login+Đăng ký+Pay + Regression)...' : 'Đã kích hoạt Smoke Nhanh + Regression Specs cho 4 Sites...' };
   }
   if (o.action === 'accounts-check' || o.action === 'gateway-intel') {
+    const busyMsg = isBgBusy(o.action, 15000);
+    if (busyMsg) return { message: busyMsg };
     const authRoot = cfg.authBot?.root || 'S:\\pacx-auth-bot';
     const authCli = path.join(authRoot, cfg.authBot?.cli || 'dist/cli.js');
     if (!fs.existsSync(authCli)) throw new Error('Chưa build CLI của pacx-auth-bot');
-    spawn(process.execPath, [authCli, o.action], { cwd: authRoot, detached: true, stdio: 'ignore', windowsHide: true }).unref();
-    log('auth-bot', `dashboard: triggered ${o.action}`);
+    const child = spawn(process.execPath, [authCli, o.action], { cwd: authRoot, detached: true, stdio: 'ignore', windowsHide: true });
+    dashBgTasks.set(o.action, { at: Date.now(), pid: child.pid });
+    child.unref();
+    log('auth-bot', `dashboard: triggered ${o.action} (pid ${child.pid})`);
     return { message: o.action === 'accounts-check' ? 'Đang kiểm tra toàn bộ tài khoản Vault 4 site...' : 'Đang đối chiếu thẻ test chính thức Stripe & Xendit...' };
   }
   if (o.action === 'storage-cleanup') {
