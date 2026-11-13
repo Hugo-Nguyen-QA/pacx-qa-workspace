@@ -57,6 +57,10 @@
       "title": "Special, boundary, state-transition and error/unexpected cases"
     },
     {
+      "key": "hard",
+      "title": "Hard, complex and tangled cases the developer did not code for (D-WS-179): role x organization x site combinations, out-of-order state transitions, double submit / two tabs / two devices, interrupted flows (back, refresh, session expiry, payment cancel and return), data extremes, time boundaries (expiry, renewal, timezone), side effects in other modules, legacy data, per-site differences"
+    },
+    {
       "key": "related",
       "title": "Related smoke cases for adjacent areas not changed by the task (about 1/3 of set at most)"
     },
@@ -75,13 +79,13 @@
     "refreshSeconds": 3
   },
   "autoGate": {
-    "mode": "shadow",
+    "mode": "live",
     "gates": [
       "gate2",
-      "gap",
-      "gate5"
+      "gap"
     ],
     "maxMatrixAgeHours": 6,
-    "_note": "Hugo 2026-11-13: tu duyet Gate 1/2/gap/5 khi bang chung xanh; chay thu (shadow) 1 tuan truoc. live chua noi. Gate 1 nam o trello-claude-bot (data/gate1-shadow.json)."
+    "requireTaskSpecForGate5": true,
+    "_note": "D-WS-179 (Hugo 2026-11-13): moi viec tu chay, Hugo chi review sau khi test case chay xong. Gate 2 + gap tu duyet that khi xanh; Gate 5 la buoc Hugo review (khong tu duyet). Gate 1 tu keo card o trello-claude-bot (GATE1_AUTO=live). Khong du dieu kien -> task dung o gate, vao danh sach review."
   }
 }

@@ -21,7 +21,10 @@ import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { loadAi, resolveChain, buildCommand, describe, binExists } from './lib/ai.mjs';
-import { startDashboard } from './lib/dashboard.mjs';
+import { startDashboard, readCompanionDiskInfo } from './lib/dashboard.mjs';
+import { advise, logDecision, readTaskEvidence } from './lib/decide.mjs';
+import { evaluateAutoGate, DEFAULT_AUTO_GATE } from './lib/auto-gate.mjs';
+import { answerQuestion, pendingAnswers, markAnswersApplied, FILE_OK as Q_FILE_OK } from './lib/questions.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const readJson = (p, d) => { try { return JSON.parse(fs.readFileSync(p, 'utf8')); } catch { return d; } };
@@ -544,13 +547,61 @@ async function pipeline(id, site, fromStage) {
   if (run('review-cases')) await reviewCases(id, site);
   if (run('sheet')) need(await runJob(J(id, site, 'sheet', 'sheet', 'sheet')));
 
-  if (run('gate2') && !hasGate(id, 'gate2.approved'))
+  if (run('gate2') && !hasGate(id, 'gate2.approved') && !(await autoApproveGate(id, site, 'gate2')))
     throw new Halt('WAITING_GATE2', `Review tab #${id} (independent review: outputs/reports/${id}/review-cases.md), then: node bot.mjs approve ${id} gate2`);
 
   if (run('execute')) await executeStage(id, site);
   if (run('review-results')) await reviewResults(id, site, '');
   if (run('bugs-audit')) await bugsAuditState(id, site, '');
   throw endState(id);
+}
+
+/**
+ * Live auto-approve (D-WS-179): Gate 2 / gap pass by themselves when lib/auto-gate.mjs finds every condition green.
+ * Stale smoke evidence -> one quick smoke on the task sites, then evaluate again. Not green -> false (the task stays
+ * at the gate and shows up in Hugo's review list). Every evaluation is logged in decisions.json with applied=true|false.
+ */
+async function autoApproveGate(id, site, what) {
+  const policy = { ...DEFAULT_AUTO_GATE, ...(cfg.autoGate || {}) };
+  if (policy.mode !== 'live' || !policy.gates.includes(what)) return false;
+  const stage = what === 'gap' ? 'WAITING_GATE2_GAP' : 'WAITING_GATE2';
+  const item = { task: String(id), stage };
+  const evalNow = () => {
+    const reports = readCompanionDiskInfo(HERE, cfg).reports;
+    const advice = advise(item, reports, { site, evidence: readTaskEvidence(reportDir(id)) });
+    const ag = evaluateAutoGate(item, advice, { reports, reportDir, bugsDir: (x) => path.join(PACX, 'outputs', 'bugs', x), policy });
+    return { advice, ag };
+  };
+  let { advice, ag } = evalNow();
+  if (!ag.wouldApprove && ag.blockers.some((b) => /cũ hơn/.test(b))) {
+    log(id, `auto-gate ${what}: smoke evidence stale -> quick smoke on [${site}]`);
+    await runCliJob(id, `autogate-smoke-${what}-${stamp()}`, ['smoke', '--site', site, '--json'], { timeoutMin: cfg.timeoutMinutes?.authSmoke || 30, playwright: true });
+    ({ advice, ag } = evalNow());
+  }
+  logDecision(RUN, item, advice, undefined, { ...ag, applied: ag.wouldApprove });
+  if (!ag.wouldApprove) { log(id, `auto-gate ${what}: held for Hugo (${ag.blockers.join('; ')})`); return false; }
+  approveGate(id, what);
+  log(id, `auto-gate ${what}: APPROVED automatically (D-WS-179): ${advice.reasons.join('; ')}`);
+  return true;
+}
+
+/**
+ * Hugo answered open questions at review time (D-WS-179): fix or add the affected cases (job answers-apply), then
+ * retest exactly those cases in the next retest round (new cases go through the gap gate, auto-approved when green).
+ */
+async function answersPipeline(id, site) {
+  const qs = pendingAnswers(reportDir(id));
+  if (!qs.length) throw new Halt(loadTask(id).stage || 'WAITING_GATE5', `#${id}: no new answers to apply (answer the questions on the dashboard first)`);
+  const round = (loadTask(id).retestRound || 1) + 1;
+  const answers = qs.map((q) => ({ file: q.file, question: q.q, assumption: q.assumption, cases: q.cases, answer: q.answer }));
+  need(await runJob(J(id, site, `a${round}-answers-apply`, 'answers-apply', 'casesMerge', { vars: { ROUND: String(round), ANSWERS_JSON: JSON.stringify(answers) } })));
+  const res = readJson(path.join(taskDir(id), `answers-r${round}.json`), null);
+  if (!res) throw new Halt('FAILED', `answers-r${round}.json missing in ${taskDir(id)}`);
+  markAnswersApplied(reportDir(id), qs);
+  const cases = [...new Set([...(res.retest || []), ...(res.newCases || [])].map(Number).filter(Boolean))];
+  log(id, `answers applied (${qs.length}); cases to test again: ${cases.join(', ') || 'none'}`);
+  if (!cases.length) throw endState(id);
+  await retestPipeline(id, site, cases);
 }
 
 /* ---------- retest round (playbook 06) ---------- */
@@ -574,6 +625,7 @@ async function retestPipeline(id, site, cases) {
   if ((rp.gapCases || 0) > 0) {
     need(await runJob(J(id, site, `${p}sheet-gap`, 'sheet-gap', 'sheet', { vars })));
     const t2 = loadTask(id); t2.gapRound = round; delete t2.activeRetestRound; saveTask(t2);
+    if (await autoApproveGate(id, site, 'gap')) return gapPipeline(id, site);
     throw new Halt('WAITING_GATE2_GAP', `${rp.gapCases} new gap case(s) from retest round ${round} added to tab #${id}; review, then: node bot.mjs approve ${id} gap`);
   }
   const t3 = loadTask(id); delete t3.activeRetestRound; saveTask(t3);
@@ -597,9 +649,10 @@ async function gapPipeline(id, site) {
 }
 
 const runTask = (id, site, from, opts = {}) => withTask(id, site, async (t) => {
-  if (opts.retest || t.activeRetestRound) await retestPipeline(id, site, opts.cases);
+  if (opts.answers) await answersPipeline(id, site);
+  else if (opts.retest || t.activeRetestRound) await retestPipeline(id, site, opts.cases);
   else if (t.gapRound && t.stage === 'WAITING_GATE2_GAP') {
-    if (!hasGate(id, `gap-r${t.gapRound}.approved`)) throw new Halt('WAITING_GATE2_GAP', `Review the gap cases of round ${t.gapRound} in tab #${id}, then: node bot.mjs approve ${id} gap`);
+    if (!hasGate(id, `gap-r${t.gapRound}.approved`) && !(await autoApproveGate(id, site, 'gap'))) throw new Halt('WAITING_GATE2_GAP', `Review the gap cases of round ${t.gapRound} in tab #${id}, then: node bot.mjs approve ${id} gap`);
     await gapPipeline(id, site);
   } else await pipeline(id, site, from);
 });
@@ -692,6 +745,11 @@ async function withTask(id, site, fn, opts = {}) {
 /* ---------- auto / watch (Q13-Q14: resume unfinished tasks, retest "Ready for Retest") ---------- */
 const listTasks = () => fs.readdirSync(DIRS.state).filter((f) => /^[^_].*\.json$/.test(f)).map((f) => readJson(path.join(DIRS.state, f), null)).filter(Boolean);
 
+/** The sites a task was started with ("SG, MY" -> "SG,MY"); fallback for a task the bot has not run yet. */
+function taskSites(id, fallback) {
+  try { const s = String(loadTask(id)?.site || '').split(/[s,]+/).filter((x) => /^(SG|MY|TH|PH)$/i.test(x)); return s.length ? s.join(',') : fallback; } catch { return fallback; }
+}
+
 async function autoOnce(site) {
   const L = readPacxLock();
   if (L.held && !L.stale && !L.byBot) { log('auto', `PACX LOCK held by another session (${L.line}); skipped this round`); return []; }
@@ -719,8 +777,8 @@ async function autoOnce(site) {
     log('auto', `VPN/staging reachable again -> auto-resuming BLOCKED tasks: ${vpnBlocked.map((x) => '#' + x).join(', ')}`);
   }
   return Promise.all([
-    ...[...resume, ...extraResume].map((id) => runTask(id, site)),
-    ...retest.map((x) => runTask(String(x.id), site, null, { retest: true, cases: x.cases })),
+    ...[...resume, ...extraResume].map((id) => runTask(id, taskSites(id, site))),
+    ...retest.map((x) => runTask(String(x.id), taskSites(String(x.id), site), null, { retest: true, cases: x.cases })),
   ]);
 }
 
@@ -915,6 +973,20 @@ function dashboardAction(o = {}) {
     child.unref();
     log('-', `dashboard: ${suite} sites=${sites.join(',')} (pid ${child.pid})`);
     return { message: `Đã chạy ${suite} trên [${sites.join(', ')}] (pid ${child.pid}). Regression ghi ma trận vào tab Bot đồng hành; smoke chỉ in ra log của auth-bot, không ghi đè ma trận.` };
+  }
+  if (o.action === 'answer') {
+    if (!idOk(o.id) || !Q_FILE_OK.test(String(o.file || '')) || !Number.isInteger(o.line)) throw new Error('câu hỏi không hợp lệ');
+    const q = answerQuestion(reportDir(String(o.id)), String(o.file), o.line, o.text);
+    log(String(o.id), `dashboard: answer saved (${o.file}:${o.line})`);
+    return { message: `Đã lưu câu trả lời cho #${o.id}: ${q.q.slice(0, 80)}` };
+  }
+  if (o.action === 'apply-answers') {
+    if (!idOk(o.id)) throw new Error('ID task không hợp lệ');
+    const n = pendingAnswers(reportDir(String(o.id))).length;
+    if (!n) throw new Error('chưa có câu trả lời mới để áp dụng');
+    const pid = spawnSession(String(o.id), ['answers', String(o.id), '--site', taskSites(String(o.id), cfg.defaultSite)]);
+    log(String(o.id), `dashboard: apply ${n} answer(s) and retest (session pid ${pid})`);
+    return { message: `Đang áp dụng ${n} câu trả lời cho #${o.id} và test lại các case liên quan (pid ${pid}).` };
   }
   if (o.action === 'approve') {
     if (!idOk(o.id)) throw new Error('ID task không hợp lệ');
@@ -1111,7 +1183,7 @@ function dashboardAction(o = {}) {
     }
     return { message: `Đã xoá cache preflight (${cleared}) và chạy lại ${blocked.length} task đang BLOCKED: ${blocked.map((x) => '#' + x.id).join(', ')}.` };
   }
-  throw new Error('action phải là run, approve, stop, abort, delete, set-ai, smoke-quick, smoke-full, accounts-check, gateway-intel, storage-cleanup hoặc retry-blocked');
+  throw new Error('action phải là run, approve, stop, abort, delete, set-ai, smoke-quick, smoke-full, accounts-check, gateway-intel, storage-cleanup, retry-blocked, qa-suite, answer hoặc apply-answers');
 }
 const dashCtx = () => {
   try { ai = loadAi(HERE, argv); } catch {}
@@ -1129,6 +1201,12 @@ if (cmd === 'run') {
   const [id, list] = positional;
   if (!id) { console.error('usage: retest <ID> [caseNo,caseNo]'); process.exit(2); }
   summary([await runTask(id, site, null, { retest: true, cases: list ? list.split(',').map(Number) : [] })]);
+} else if (cmd === 'answers') {
+  const [id] = positional;
+  if (!id) { console.error('usage: answers <ID>   (apply the answers of Hugo to the open questions, then retest the affected cases)'); process.exit(2); }
+  const n = pendingAnswers(reportDir(id)).length;
+  if (!n) { console.log(`#${id}: no new answers to apply (answer the questions on the dashboard first)`); process.exit(0); }
+  summary([await runTask(id, flag('site') ? site : taskSites(id, site), null, { answers: true })]);
 } else if (cmd === 'auto') {
   summary(await autoOnce(site));
 } else if (cmd === 'retry-blocked') {
@@ -1255,7 +1333,7 @@ if (cmd === 'run') {
   ok(fs.existsSync(path.join(cfg.authBot.root, 'chrome-extension', 'content-script.js')), 'pacx-auth-bot extension build (load it in the PACX-QA Chrome profile)');
   ok(binExists('playwright-cli'), 'playwright-cli (Storefront lane)');
   ok(fs.existsSync(path.join(PACX, 'tools', 'close-task.cmd')), 'tools/close-task.cmd (close-out)');
-  for (const k of ['_common', '_auth', 'scan', 'plan', 'analyze-worker', 'analyze-merge', 'cases-worker', 'cases-merge', 'review-cases', 'sheet', 'execute', 'review-results', 'bug', 'audit', 'state-merge', 'retest-plan', 'retest-execute', 'sheet-gap', 'execute-sf', 'execute-publish', 'doc', 'close'])
+  for (const k of ['_common', '_auth', 'scan', 'plan', 'analyze-worker', 'analyze-merge', 'cases-worker', 'cases-merge', 'review-cases', 'sheet', 'execute', 'review-results', 'bug', 'audit', 'state-merge', 'retest-plan', 'retest-execute', 'sheet-gap', 'execute-sf', 'execute-publish', 'doc', 'close', 'answers-apply'])
     ok(fs.existsSync(path.join(DIRS.prompts, `${k}.md`)), `prompt ${k}`);
   showAi();
 } else {

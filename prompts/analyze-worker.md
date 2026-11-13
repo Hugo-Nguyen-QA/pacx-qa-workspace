@@ -4,6 +4,8 @@ Your module (JSON): {{MODULE_JSON}}
 
 Read the fresh source of this module only (read-only; `project/source/pi-ecom-system`). Return the flow chain (entry -> service -> data -> response/UI), validations and limits (min/max/format), permissions and roles, error paths, side effects (emails, jobs, DB), callers and adjacent areas, and gaps (`[NEEDS VERIFICATION]`, `[TRACEABILITY GAP]`, requirement vs implementation mismatch). Source describes implementation, it does not prove correctness. Do not conclude "no callers / no impact" from graphify.
 
-Output file `outputs/reports/{{ID}}/parts/analyze-{{MODULE_KEY}}.md`, sections: Flow chain, Validations, Permissions, Error paths, Callers and adjacent areas, Gaps, Suggested test ideas (technique per idea: EP, BVA, Decision Table, State Transition). Max 150 lines, cite file paths with line numbers.
+Do not stop at what the code does. Test the code against the business (D-WS-179): what the AC, the card and the staging behaviour of the 4 sites need that the code does NOT handle (missing validation, unhandled error, missing permission check, race, partial failure, side effect forgotten in another module).
+
+Output file `outputs/reports/{{ID}}/parts/analyze-{{MODULE_KEY}}.md`, sections: Flow chain, Validations, Permissions, Error paths, Callers and adjacent areas, Gaps, **Not handled by the code** (each with the risk), **Hard-case ideas** (at least 5, each naming the dimension: roles/org, site, state order, concurrency, interruption, data extreme, time boundary, cross-module side effect, legacy data), Suggested test ideas (technique per idea: EP, BVA, Decision Table, State Transition, Error Guessing). Max 180 lines, cite file paths with line numbers.
 
 Outputs: that file and `{{STATUS_FILE}}`.

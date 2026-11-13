@@ -70,3 +70,11 @@ test('Gate 5: task spec results required (missing, FAIL, skipped all block)', ()
   assert.equal(ev('WAITING_GATE5', { ...base, 'playwright-run.md': 'PLAYWRIGHT 346: passed=7 failed=0 skipped=0' }).wouldApprove, true);
   assert.equal(ev('WAITING_GATE5', base, GO, freshReports(), { requireTaskSpecForGate5: false }).wouldApprove, true);
 });
+
+test('Gate 2 may use a fresh quick smoke when the matrix is old; Gate 5 may not', () => {
+  const old = new Date(Date.now() - 10 * 3600e3).toISOString();
+  const reports = { authMatrix: { generatedAt: old }, authSmoke: { generatedAt: new Date().toISOString() } };
+  assert.equal(ev('WAITING_GATE2', { 'review-cases.md': 'VERDICT: PASS' }, GO, reports).wouldApprove, true);
+  const g5 = { 'review-results.md': 'VERDICT: PASS', 'report.md': 'Release Gate: PASS', 'playwright-run.md': 'PLAYWRIGHT 1: passed=1 failed=0 skipped=0' };
+  assert.equal(ev('WAITING_GATE5', g5, GO, reports).wouldApprove, false);
+});

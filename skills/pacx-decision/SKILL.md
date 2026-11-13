@@ -22,7 +22,7 @@ Code of this logic: `lib/decide.mjs` (tests: `node --test test/decide.test.mjs`)
 - ASK: green but a human-only step remains (login/2FA entry, bug sending, Review FAIL x2, partial BLOCKED).
 
 ## Hard limits (from PACX CLAUDE.md, never override)
-- Gate 1, 2, gap, 5: Hugo changed D-WS-142 / D-WS-83/88 on 2026-11-13 to allow auto-approve when green (section "Tự duyệt gate"). Until mode is "live" these remain Hugo's.
+- Gate 1, 2, gap: automatic when green (D-WS-179, section "Tự chạy toàn bộ" below). Gate 5 stays Hugo's review.
 - Bug sending: Hugo only. Claude drafts, Hugo sends.
 - Never type or request passwords, 2FA codes, real cards, government IDs. Purchases only with official test cards after test mode is confirmed.
 - Staging only. Never production beyond the morning health check.
@@ -31,11 +31,14 @@ Code of this logic: `lib/decide.mjs` (tests: `node --test test/decide.test.mjs`)
 ## Business flow behind the checks
 See `references/business-flow.md` (per site gateway, Corporate switch, what each flow proves) and `references/decision-matrix.md` (stage by evidence table).
 
-## Tự duyệt gate (Hugo quyết định 2026-11-13, đang CHẠY THỬ)
-Gate 1, Gate 2, gap, Gate 5 được tự duyệt khi xanh; tuần đầu chỉ ghi "lẽ ra đã duyệt", không duyệt thật.
-Điều kiện (thiếu một = không duyệt), code `lib/auto-gate.mjs`, cấu hình `config/bot.json` `autoGate`:
-- Mọi gate: đề xuất GO và ma trận smoke mới hơn `maxMatrixAgeHours` (mặc định 6 giờ).
-- Gate 2 / gap: `review-cases.md` bắt đầu bằng `VERDICT: PASS` (Reviewer độc lập thật, không tính "accepted").
-- Gate 5: `review-results.md` PASS, `report.md` đề xuất Release Gate đúng `PASS` (không phải PASS WITH KNOWN ISSUES/BLOCK), `auth-smoke.json` không FAIL, không còn bug draft trong `outputs/bugs/<ID>`.
-- Gate 1 (trello-claude-bot `gate1Shadow`): card có ID task PACX, smoke commit staging mới nhất PASS và mới hơn 6 giờ. Ghi `data/gate1-shadow.json`.
-Sau tuần chạy thử: so số "lẽ ra duyệt" với số anh thật sự duyệt (dashboard, dòng "Tự duyệt gate"), rồi mới đổi `mode` sang `live`.
+## Tự chạy toàn bộ (D-WS-179, Hugo 2026-11-13; thay chế độ chạy thử của D-WS-178)
+Hugo chỉ review sau khi test case chạy xong. Bot tự làm phần còn lại:
+- Gate 1: trello-claude-bot `GATE1_AUTO=live` kéo card Done Development sang Internal QA khi checklist đủ, card có ID task, staging trả lời, smoke commit mới nhất không FAIL trong 6 giờ (`gate1Check`).
+- Gate 2 / gap: `bot.mjs` gọi `autoApproveGate` (`lib/auto-gate.mjs`, `config/bot.json` `autoGate.mode=live`): đề xuất GO, smoke (ma trận hoặc smoke nhanh) mới hơn 6 giờ, Reviewer `VERDICT: PASS` gồm cả DEPTH-01..05. Bằng chứng cũ thì chạy smoke nhanh rồi xét lại.
+- Gate 5: KHÔNG tự duyệt, đây là bước Hugo review (report.md, Sheet, bug draft, câu hỏi).
+- Không đủ điều kiện: task đứng ở gate, vào danh sách "Chờ anh xử lý"; các task khác chạy tiếp; BLOCKED do VPN tự chạy lại khi staging có lại.
+- Kích hoạt: card vào Internal QA (`QA_RUNNER=bot`), commit staging có card ID (`bot.mjs auto`), `bot watch` theo lịch giờ làm việc.
+- Đăng nhập: extension/CLI pacx-auth-bot với tài khoản test trong vault, mọi lượt chạy; không giấy tờ thật, không thẻ thật.
+- Câu hỏi: sub agent không hỏi giữa chừng, ghi `outputs/reports/<ID>/questions/<job>.md` (câu hỏi | giả định | case). Hugo trả lời trên dashboard, bấm "Áp dụng ... và test lại" = `bot answers <ID>`: sửa/thêm case rồi retest đúng các case đó.
+- Độ sâu: phân vùng `hard` + Coverage model trong analysis.md + Depth table trong plan.md; Reviewer FAIL nếu thiếu DEPTH-01..05, nên bộ case nông không tự qua Gate 2.
+

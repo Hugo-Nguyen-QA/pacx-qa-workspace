@@ -29,6 +29,13 @@ let p = ''; process.stdin.on('data', (d) => (p += d)); process.stdin.on('end', (
     const f = /`([^`]*scan-\d+\.json)`/.exec(p)[1];
     w(f, { resume: [{ id: 'T2', reason: 'fake' }], retest: [{ id: 'T1', cases: [2], reason: 'fake' }], skip: [{ id: 'T9', reason: 'card not in Internal QA' }] });
   }
+  // FAKE_QUESTIONS=1: the hard-case job records one open question for Hugo (D-WS-179)
+  if (process.env.FAKE_QUESTIONS === '1' && key === 'cases-hard' && reportDir) {
+    fs.mkdirSync(path.join(reportDir, 'questions'), { recursive: true });
+    w(path.join(reportDir, 'questions', 'cases-hard.md'), '- [ ] Q: Should a sub-user without purchase permission see the XInvoice price? | Assumption: price hidden | Cases: 2\n');
+  }
+  const ap = /^a(\d+)-answers-apply$/.exec(key);
+  if (ap) w(path.join(td, `answers-r${ap[1]}.json`), { retest: [2], newCases: [] });
   const rp = /^r(\d+)-retest-plan$/.exec(key);
   if (rp) w(path.join(td, `retest-r${rp[1]}.json`), { round: Number(rp[1]), rerun: [2], neighbours: [1, 3], regression: [], gapCases: 1 });
   // a few stream-json lines like the real CLI, so the dashboard can show what the sub agent is doing
