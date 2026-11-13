@@ -3,7 +3,7 @@ Rule files: `rules/07-execution-evidence.md`, `rules/12-workspace-links.md`, `ru
 
 Steps
 1. Pre-run environment & staging commit check (`EV-01`, rules/07): verify the staging site is reachable and check the deployed version/commit against `outputs/reports/{{ID}}/analysis.md` (record `Pre-run check: VERIFIED` or `STAGING VERSION UNVERIFIED (<reason>)` in `outputs/reports/{{ID}}/execution.md`). Staging only, except the production limits below.
-2. Run every approved case of tab `#{{ID}}` in order. Apply the rules/07 Pending/Blocked auto-resolution (convert, QA marker data, SG behavior, UI-level permission) - no questions. Log in through the extension when a case needs it.
+2. Run every approved case of tab `#{{ID}}` in order. Apply the rules/07 Pending/Blocked auto-resolution (convert, QA marker data, SG behavior, UI-level permission) - no questions. Log in through the extension when a case needs it. Whenever Claude hits its hard limits (2FA/QR enroll, password change/remembering, Mailinator verification lookup, multi-device session invalidation, or auth failure recovery), invoke `node "{{AUTHBOT_CLI}}" <command> --site {{SITE}} --json` (per `_auth.md`) instead of leaving the case Pending/Blocked.
 3. For each case (`EV-02`..`EV-17`):
    - Take one full-viewport screenshot (`>= 800x450`, PNG > 10 KB) with red border box + callout (`D-341-05`) saved to `outputs/evidence/{{ID}}/<No> (<n>).png` (`EV-06`..`EV-10`). Run `node tools/check-evidence.js {{ID}} --stamp "outputs/evidence/{{ID}}/<No> (<n>).png" --case <No> --url <URL>` when applicable.
    - Upload the screenshot to Drive folder `#{{ID}}` via Claude in Chrome and insert the Google Drive smart chip in the `Proof` column (`EV-11`..`EV-12`). No Drive chip = not Pass.

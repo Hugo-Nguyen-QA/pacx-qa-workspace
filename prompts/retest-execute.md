@@ -3,7 +3,7 @@ Rule files: `rules/07-execution-evidence.md`, `rules/08-bugs-retest.md`, `rules/
 
 Steps
 1. Verify that the fix commits are on staging (rules/07 "Before running"); a fix commit confirmed absent -> `BLOCKED: fix <sha> not deployed`.
-2. Run the listed cases on tab `#{{ID}}` in order of the plan. Evidence per case named `<No> (<n>) retest.png`, uploaded to Drive `#{{ID}}` with a Proof chip; update Result Test, Actual Result, Status (a fixed case: Pass + Status per rules/08), Note `Retest round {{ROUND}}`.
+2. Run the listed cases on tab `#{{ID}}` in order of the plan. Evidence per case named `<No> (<n>) retest.png`, uploaded to Drive `#{{ID}}` with a Proof chip; update Result Test, Actual Result, Status (a fixed case: Pass + Status per rules/08), Note `Retest round {{ROUND}}`. Delegate auth, password change/memory, Mailinator OTP, or multi-device logout checks to `node "{{AUTHBOT_CLI}}" <flow> --site {{SITE}} --json` whenever Claude hits Chrome or credential limits.
 3. Write `outputs/reports/{{ID}}/retest-r{{ROUND}}.md` (per case before -> after, versions, data changes) and overwrite `{{TASK_DIR}}\fails.json` with the cases that are Fail NOW (the same shape as playbook 04; empty array when none).
 
 Outputs: Sheet tab, Drive evidence, `outputs/evidence/{{ID}}/`, `outputs/reports/{{ID}}/retest-r{{ROUND}}.md`, `{{TASK_DIR}}\fails.json`, `{{STATUS_FILE}}`.

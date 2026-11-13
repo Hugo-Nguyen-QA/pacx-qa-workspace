@@ -199,9 +199,11 @@ async function runJob(job) {
   const pw = job.playwright ? await acquire('playwright', cfg.playwrightLane?.slots || 1, timeoutMs + 600e3) : null;
   job.slotLabel = [`session-${sess.index}`, browser && `browser-${browser.index}`, pw && `playwright-${pw.index}`].filter(Boolean).join(',');
   try {
-    const prompt = render(job.template, { ...job.vars, ID: id, KEY: key, STATUS_FILE: statusFile, TASK_DIR: taskDir(id), SITE: job.site, BOT: HERE }, job.extras, job.append);
+    const authCliPath = path.join(cfg.authBot?.root || 'S:\\pacx-auth-bot', cfg.authBot?.cli || 'dist/cli.js');
+    const prompt = render(job.template, { AUTHBOT_CLI: authCliPath, ...job.vars, ID: id, KEY: key, STATUS_FILE: statusFile, TASK_DIR: taskDir(id), SITE: job.site, BOT: HERE }, job.extras, job.append);
     const chain = resolveChain(ai, job, (m) => log(id, m));
     let status = 'FAILED: no agent';
+    let authRecovered = false;
     for (const agent of chain) {
       // one retry of the same agent for transient failures (CLI crash, no status file); never for timeouts
       for (let attempt = 1; attempt <= 2; attempt++) {
@@ -209,6 +211,20 @@ async function runJob(job) {
         try { fs.unlinkSync(statusFile); } catch {}
         status = await runAttempt(job, agent, prompt, statusFile, timeoutMs);
         recordCost(id, key, agent);
+        // Auto-delegate NEED_LOGIN limits to pacx-auth-bot CLI once per job when available
+        if (status.startsWith('NEED_LOGIN') && !authRecovered && attempt === 1) {
+          authRecovered = true;
+          const rec = await delegateAuthBotRecovery(job, status);
+          if (rec.recovered) {
+            log(id, `${key}: pacx-auth-bot recovered login/credentials -> retrying Claude job`);
+            try { fs.unlinkSync(statusFile); } catch {}
+            status = await runAttempt(job, agent, prompt, statusFile, timeoutMs);
+            recordCost(id, key, agent);
+          } else if (rec.blockedReason) {
+            status = `BLOCKED: ${rec.blockedReason}`;
+            fs.writeFileSync(statusFile, status + '\n');
+          }
+        }
         // retry only the last agent of the chain; earlier agents fall through to the next one immediately
         if (!status.startsWith('FAILED') || /timeout/.test(status) || attempt === 2 || agent !== chain.at(-1)) break;
         log(id, `${key}: ${agent.provider}:${agent.model} -> ${status}, retrying once in 30 s`);
@@ -260,10 +276,80 @@ const runAuthSmoke = (id, site, key) => {
     { outFile: path.join(reportDir(id), 'auth-smoke.json'), timeoutMin: cfg.timeoutMinutes.authSmoke * (targetSites.length > 1 ? 2 : 1) });
 };
 
+const STAGING_PROBE_URLS = {
+  SG: 'https://www.sg.net/pacx/',
+  MY: 'https://my-pacx.sg.net/pacx/',
+  TH: 'https://th-pacx.sg.net/pacx/',
+  PH: 'http://ph-pacx.sg.net/pacx/',
+};
+
+async function probeStagingReachable(siteKey = 'SG') {
+  const url = STAGING_PROBE_URLS[String(siteKey || 'SG').toUpperCase()] || STAGING_PROBE_URLS.SG;
+  try {
+    const res = await fetch(url, { method: 'HEAD', signal: AbortSignal.timeout(4500), redirect: 'manual' });
+    return res.status !== 401 && res.status !== 403 && res.status < 500;
+  } catch {
+    return false;
+  }
+}
+
+function clearPreflightCache(siteKey) {
+  const cacheDir = path.join(DIRS.state, 'cache');
+  if (!fs.existsSync(cacheDir)) return 0;
+  let cleared = 0;
+  for (const f of fs.readdirSync(cacheDir)) {
+    if (!/^preflight-.*\.json$/.test(f)) continue;
+    if (siteKey && f !== `preflight-${siteKey}.json`) continue;
+    try { fs.unlinkSync(path.join(cacheDir, f)); cleared++; } catch {}
+  }
+  return cleared;
+}
+
+/**
+ * When Claude hits NEED_LOGIN or auth/profile limits, delegates sign-in (with remembered passwords + 2FA vault)
+ * directly to pacx-auth-bot CLI so Claude can retry cleanly without waiting for Hugo.
+ */
+async function delegateAuthBotRecovery(job, statusLine) {
+  const A = cfg.authBot || {};
+  const cli = path.join(A.root || '', A.cli || 'dist/cli.js');
+  if (!fs.existsSync(cli)) return { recovered: false };
+  const targetSites = String(job.site || cfg.defaultSite).split(/[\s,]+/).filter(Boolean);
+  const s = targetSites[0] || cfg.defaultSite || 'SG';
+  const reason = String(statusLine || '').toLowerCase();
+  const isPlaywright = Boolean(job.playwright) || /playwright|signin/i.test(job.key);
+  let args;
+  if (isPlaywright && job.vars?.PW_PROFILE) {
+    args = ['signin', '--site', s, '--profile', job.vars.PW_PROFILE, '--json'];
+  } else {
+    const flows = reason.includes('portal') || reason.includes('admin')
+      ? 'login-portal'
+      : reason.includes('corp')
+        ? 'login-corporate,login-portal'
+        : 'login-storefront,login-portal';
+    args = ['smoke', '--site', s, '--flows', flows, '--task', String(job.id), '--json'];
+  }
+  log(job.id, `auto-delegating NEED_LOGIN (${job.key}) to pacx-auth-bot: ${args.join(' ')}`);
+  const r = spawnSync(process.execPath, [cli, ...args], {
+    cwd: A.root,
+    env: env4child(),
+    encoding: 'utf8',
+    timeout: 180e3,
+    windowsHide: true,
+  });
+  let doc = null;
+  try { doc = JSON.parse(r.stdout || '{}'); } catch {}
+  if (r.status === 0 || doc?.overall === 'PASS') return { recovered: true };
+  if (r.status === 2 || doc?.overall === 'BLOCKED') {
+    return { recovered: false, blockedReason: doc?.reason || doc?.results?.[0]?.reason || 'pacx-auth-bot blocked (VPN?)' };
+  }
+  return { recovered: false };
+}
+
 /**
  * Preflight before a browser execution job: one quick pacx-auth-bot CLI login on the site (~20 s when staging is down).
  * BLOCKED (staging unreachable, e.g. no VPN) stops the task before a 150-minute job starts; a FAIL is only logged
- * (the execute job will meet and report it). Cached per site for 15 minutes across all bot processes.
+ * (the execute job will meet and report it). Cached per site for 15 minutes across all bot processes — and auto-cleared
+ * immediately if a fast HTTPS probe confirms VPN has just come back online.
  */
 async function preflight(id, site) {
   const targetSites = String(site || cfg.defaultSite).split(/[\s,]+/).filter(Boolean);
@@ -271,8 +357,17 @@ async function preflight(id, site) {
     const cache = path.join(DIRS.state, 'cache', `preflight-${s}.json`);
     const c = readJson(cache, null);
     if (c && Date.now() - c.at < 15 * 60e3) {
-      if (c.overall === 'BLOCKED') throw new Halt('BLOCKED', `preflight ${s}: ${c.reason} (cached ${Math.round((Date.now() - c.at) / 60e3)} min ago)`);
-      continue;
+      if (c.overall === 'BLOCKED') {
+        const upNow = await probeStagingReachable(s);
+        if (upNow) {
+          log(id, `preflight ${s}: VPN/staging reachable now -> clearing stale BLOCKED cache`);
+          clearPreflightCache(s);
+        } else {
+          throw new Halt('BLOCKED', `preflight ${s}: ${c.reason} (cached ${Math.round((Date.now() - c.at) / 60e3)} min ago)`);
+        }
+      } else {
+        continue;
+      }
     }
     const A = cfg.authBot || {};
     const cli = path.join(A.root || '', A.cli || 'dist/cli.js');
@@ -606,8 +701,20 @@ async function autoOnce(site) {
   const resume = (scan.resume || []).map((x) => String(x.id));
   const retest = (scan.retest || []).filter((x) => !resume.includes(String(x.id)));
   log('auto', `resume: ${resume.join(', ') || '-'} | retest: ${retest.map((x) => `#${x.id}[${(x.cases || []).join(',')}]`).join(' ') || '-'}`);
+  // Also auto-recover tasks previously paused in BLOCKED (VPN/staging unreachable) once VPN connects
+  const dismissed = getDismissedIds();
+  const vpnBlocked = listTasks()
+    .filter((t) => !dismissed.has(String(t.id)) && t.stage === 'BLOCKED' && /staging unreachable|vpn|preflight/i.test(String(t.message || '')))
+    .map((t) => String(t.id))
+    .filter((tid) => !resume.includes(tid));
+  const extraResume = [];
+  if (vpnBlocked.length && (await probeStagingReachable(site.split(/[\s,]+/)[0] || 'SG'))) {
+    clearPreflightCache();
+    extraResume.push(...vpnBlocked);
+    log('auto', `VPN/staging reachable again -> auto-resuming BLOCKED tasks: ${vpnBlocked.map((x) => '#' + x).join(', ')}`);
+  }
   return Promise.all([
-    ...resume.map((id) => runTask(id, site)),
+    ...[...resume, ...extraResume].map((id) => runTask(id, site)),
     ...retest.map((x) => runTask(String(x.id), site, null, { retest: true, cases: x.cases })),
   ]);
 }
@@ -897,7 +1004,21 @@ function dashboardAction(o = {}) {
     log('auth-bot', `dashboard: triggered ${o.action}`);
     return { message: o.action === 'accounts-check' ? 'Đang kiểm tra toàn bộ tài khoản Vault 4 site...' : 'Đang đối chiếu thẻ test chính thức Stripe & Xendit...' };
   }
-  throw new Error('action phải là run, approve, stop, abort, delete, set-ai, smoke-quick, smoke-full, accounts-check hoặc gateway-intel');
+  if (o.action === 'retry-blocked') {
+    const cleared = clearPreflightCache();
+    const dismissed = getDismissedIds();
+    const blocked = listTasks().filter((t) => !dismissed.has(String(t.id)) && String(t.stage || '').toUpperCase() === 'BLOCKED');
+    if (!blocked.length) {
+      return { message: `Đã xoá ${cleared} cache preflight cũ; hiện không có task nào bị BLOCKED.` };
+    }
+    for (const bt of blocked) {
+      const targetSite = String(bt.site || cfg.defaultSite).split(/[\s,]+/).filter(siteOk).join(',') || cfg.defaultSite;
+      const pid = spawnSession(String(bt.id), ['run', String(bt.id), '--site', targetSite]);
+      log(String(bt.id), `dashboard: retry-blocked -> session pid ${pid} (site [${targetSite}])`);
+    }
+    return { message: `Đã xoá cache preflight (${cleared}) và chạy lại ${blocked.length} task đang BLOCKED: ${blocked.map((x) => '#' + x.id).join(', ')}.` };
+  }
+  throw new Error('action phải là run, approve, stop, abort, delete, set-ai, smoke-quick, smoke-full, accounts-check, gateway-intel hoặc retry-blocked');
 }
 const dashCtx = () => {
   try { ai = loadAi(HERE, argv); } catch {}
@@ -917,6 +1038,12 @@ if (cmd === 'run') {
   summary([await runTask(id, site, null, { retest: true, cases: list ? list.split(',').map(Number) : [] })]);
 } else if (cmd === 'auto') {
   summary(await autoOnce(site));
+} else if (cmd === 'retry-blocked') {
+  clearPreflightCache();
+  const dismissed = getDismissedIds();
+  const blocked = listTasks().filter((t) => !dismissed.has(String(t.id)) && String(t.stage || '').toUpperCase() === 'BLOCKED');
+  if (!blocked.length) { console.log('No BLOCKED tasks to resume.'); process.exit(0); }
+  summary(await Promise.all(blocked.map((t) => runTask(String(t.id), t.site || site))));
 } else if (cmd === 'watch') {
   const wl = path.join(DIRS.state, 'watch.lock');
   if (!tryTake(wl, 24 * 3600e3)) { console.error('another `bot watch` is already running'); process.exit(1); }

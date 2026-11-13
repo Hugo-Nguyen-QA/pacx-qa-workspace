@@ -18,8 +18,8 @@
       "Bash(playwright-cli -s=pacx-*)",
       "Bash(playwright-cli list)",
       "Bash(playwright-cli --version)",
-      "Bash(node \"S:\\pacx-auth-bot\\dist\\cli.js\" signin:*)",
-      "Bash(node S:/pacx-auth-bot/dist/cli.js signin:*)"
+      "Bash(node \"S:\\pacx-auth-bot\\dist\\cli.js\":*)",
+      "Bash(node S:/pacx-auth-bot/dist/cli.js:*)"
     ],
     "deny": [
       "Write(project/source/**)",

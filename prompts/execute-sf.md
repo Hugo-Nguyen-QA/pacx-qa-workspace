@@ -7,8 +7,9 @@ Browser: playwright-cli session `pacx-{{SITE}}` on the persistent profile `{{PW_
 
 Steps
 1. Open the Storefront. If a case needs the signed-in state and you see the login button instead: `playwright-cli -s=pacx-{{SITE}} close`, run `node "{{AUTHBOT_CLI}}" signin --site {{SITE}} --profile "{{PW_PROFILE}}" --json` once, reopen. Still not signed in -> that case is `Pending` ("login wall in Playwright lane"). Never type a password or 2FA code yourself, except deliberately wrong values in a negative case.
-2. Run each listed case in order. One full-viewport screenshot per case to `outputs/evidence/{{ID}}/<No> (<n>).png`, then `node tools/check-evidence.js {{ID}} --stamp "outputs/evidence/{{ID}}/<No> (<n>).png" --case <No> --url <URL>`.
-3. Card entry is not done in this lane: a case that needs payment is `Pending` ("payment case moved to the Chrome lane").
-4. Write `outputs/reports/{{ID}}/execution-playwright.md`: per case No, Result Test (Pass/Fail/Blocked/Pending), Actual Result, URL, evidence file name, Note. Write `{{TASK_DIR}}\fails-sf.json`: `{"fails":[{"no":5,"title":"...","severity":"High"}]}` (empty array when none).
+2. When a Storefront case involves Mailinator verification, registration, change-password persistence, or multi-device logout isolation that cannot be safely performed inside one `playwright-cli` profile, delegate that action to `node "{{AUTHBOT_CLI}}" <change-password|verify-multi-device-logout|register-individual|register-corporate|mailinator-code|set-password> --site {{SITE}} --json` and verify the UI afterwards.
+3. Run each listed case in order. One full-viewport screenshot per case to `outputs/evidence/{{ID}}/<No> (<n>).png`, then `node tools/check-evidence.js {{ID}} --stamp "outputs/evidence/{{ID}}/<No> (<n>).png" --case <No> --url <URL>`.
+4. Card entry is not done in this lane: a case that needs payment is `Pending` ("payment case moved to the Chrome lane").
+5. Write `outputs/reports/{{ID}}/execution-playwright.md`: per case No, Result Test (Pass/Fail/Blocked/Pending), Actual Result, URL, evidence file name, Note. Write `{{TASK_DIR}}\fails-sf.json`: `{"fails":[{"no":5,"title":"...","severity":"High"}]}` (empty array when none).
 
 Outputs: `outputs/evidence/{{ID}}/` (Storefront cases), `outputs/reports/{{ID}}/execution-playwright.md`, `{{TASK_DIR}}\fails-sf.json`, `{{STATUS_FILE}}`.
