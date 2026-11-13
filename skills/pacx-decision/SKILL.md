@@ -33,6 +33,7 @@ See `references/business-flow.md` (per site gateway, Corporate switch, what each
 
 ## Tự chạy toàn bộ (D-WS-179, Hugo 2026-11-13; thay chế độ chạy thử của D-WS-178)
 Hugo chỉ review sau khi test case chạy xong. Bot tự làm phần còn lại:
+- Quy tắc riêng của bot nằm ở `prompts/_autonomy.md` (ghép vào mọi job sau `_common`). PACX `CLAUDE.md` giữ nguyên theo yêu cầu của Hugo; phiên có người theo dõi (`/qa-run`) vẫn theo `CLAUDE.md`.
 - Gate 1: trello-claude-bot `GATE1_AUTO=live` kéo card Done Development sang Internal QA khi checklist đủ, card có ID task, staging trả lời, smoke commit mới nhất không FAIL trong 6 giờ (`gate1Check`).
 - Gate 2 / gap: `bot.mjs` gọi `autoApproveGate` (`lib/auto-gate.mjs`, `config/bot.json` `autoGate.mode=live`): đề xuất GO, smoke (ma trận hoặc smoke nhanh) mới hơn 6 giờ, Reviewer `VERDICT: PASS` gồm cả DEPTH-01..05. Bằng chứng cũ thì chạy smoke nhanh rồi xét lại.
 - Gate 5: KHÔNG tự duyệt, đây là bước Hugo review (report.md, Sheet, bug draft, câu hỏi).

@@ -110,7 +110,8 @@ const stopFlag = (id) => path.join(DIRS.gates, `${id}.STOP`);
 /* ---------- prompts (prompts/<name>.md; _common first, optional extra sections, optional appended text) ---------- */
 function render(name, vars, extras = [], append = '') {
   const f = (n) => { const p = path.join(DIRS.prompts, `${n}.md`); if (!fs.existsSync(p)) throw new Error(`prompt missing: ${p}`); return fs.readFileSync(p, 'utf8'); };
-  const text = [f('_common'), f(name), ...extras.map(f), append].filter(Boolean).join('\n\n');
+  // _autonomy = bot-only rules of the unattended run (D-WS-179); the PACX CLAUDE.md stays untouched
+  const text = [f('_common'), f('_autonomy'), f(name), ...extras.map(f), append].filter(Boolean).join('\n\n');
   return text.replace(/\{\{(\w+)\}\}/g, (_, k) => vars[k] ?? `{{${k}}}`);
 }
 
@@ -1333,7 +1334,7 @@ if (cmd === 'run') {
   ok(fs.existsSync(path.join(cfg.authBot.root, 'chrome-extension', 'content-script.js')), 'pacx-auth-bot extension build (load it in the PACX-QA Chrome profile)');
   ok(binExists('playwright-cli'), 'playwright-cli (Storefront lane)');
   ok(fs.existsSync(path.join(PACX, 'tools', 'close-task.cmd')), 'tools/close-task.cmd (close-out)');
-  for (const k of ['_common', '_auth', 'scan', 'plan', 'analyze-worker', 'analyze-merge', 'cases-worker', 'cases-merge', 'review-cases', 'sheet', 'execute', 'review-results', 'bug', 'audit', 'state-merge', 'retest-plan', 'retest-execute', 'sheet-gap', 'execute-sf', 'execute-publish', 'doc', 'close', 'answers-apply'])
+  for (const k of ['_common', '_autonomy', '_auth', 'scan', 'plan', 'analyze-worker', 'analyze-merge', 'cases-worker', 'cases-merge', 'review-cases', 'sheet', 'execute', 'review-results', 'bug', 'audit', 'state-merge', 'retest-plan', 'retest-execute', 'sheet-gap', 'execute-sf', 'execute-publish', 'doc', 'close', 'answers-apply'])
     ok(fs.existsSync(path.join(DIRS.prompts, `${k}.md`)), `prompt ${k}`);
   showAi();
 } else {
