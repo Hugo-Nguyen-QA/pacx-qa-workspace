@@ -22,11 +22,20 @@ Code of this logic: `lib/decide.mjs` (tests: `node --test test/decide.test.mjs`)
 - ASK: green but a human-only step remains (login/2FA entry, bug sending, Review FAIL x2, partial BLOCKED).
 
 ## Hard limits (from PACX CLAUDE.md, never override)
-- Gate 1: Hugo drags the card to Internal QA. No card passes automatically (D-WS-142).
-- Gate 5 and bug sending: Hugo only. Claude drafts, Hugo sends.
+- Gate 1, 2, gap, 5: Hugo changed D-WS-142 / D-WS-83/88 on 2026-11-13 to allow auto-approve when green (section "Tự duyệt gate"). Until mode is "live" these remain Hugo's.
+- Bug sending: Hugo only. Claude drafts, Hugo sends.
 - Never type or request passwords, 2FA codes, real cards, government IDs. Purchases only with official test cards after test mode is confirmed.
 - Staging only. Never production beyond the morning health check.
 - `S:\JOB\PACX\PACX` is read-only for these bots.
 
 ## Business flow behind the checks
 See `references/business-flow.md` (per site gateway, Corporate switch, what each flow proves) and `references/decision-matrix.md` (stage by evidence table).
+
+## Tự duyệt gate (Hugo quyết định 2026-11-13, đang CHẠY THỬ)
+Gate 1, Gate 2, gap, Gate 5 được tự duyệt khi xanh; tuần đầu chỉ ghi "lẽ ra đã duyệt", không duyệt thật.
+Điều kiện (thiếu một = không duyệt), code `lib/auto-gate.mjs`, cấu hình `config/bot.json` `autoGate`:
+- Mọi gate: đề xuất GO và ma trận smoke mới hơn `maxMatrixAgeHours` (mặc định 6 giờ).
+- Gate 2 / gap: `review-cases.md` bắt đầu bằng `VERDICT: PASS` (Reviewer độc lập thật, không tính "accepted").
+- Gate 5: `review-results.md` PASS, `report.md` đề xuất Release Gate đúng `PASS` (không phải PASS WITH KNOWN ISSUES/BLOCK), `auth-smoke.json` không FAIL, không còn bug draft trong `outputs/bugs/<ID>`.
+- Gate 1 (trello-claude-bot `gate1Shadow`): card có ID task PACX, smoke commit staging mới nhất PASS và mới hơn 6 giờ. Ghi `data/gate1-shadow.json`.
+Sau tuần chạy thử: so số "lẽ ra duyệt" với số anh thật sự duyệt (dashboard, dòng "Tự duyệt gate"), rồi mới đổi `mode` sang `live`.

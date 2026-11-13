@@ -73,5 +73,15 @@
   "dashboard": {
     "port": 3900,
     "refreshSeconds": 3
+  },
+  "autoGate": {
+    "mode": "shadow",
+    "gates": [
+      "gate2",
+      "gap",
+      "gate5"
+    ],
+    "maxMatrixAgeHours": 6,
+    "_note": "Hugo 2026-11-13: tu duyet Gate 1/2/gap/5 khi bang chung xanh; chay thu (shadow) 1 tuan truoc. live chua noi. Gate 1 nam o trello-claude-bot (data/gate1-shadow.json)."
   }
 }
