@@ -31,7 +31,7 @@ test('stale matrix blocks even when everything else is green', () => {
 });
 test('advice HOLD blocks', () => assert.equal(ev('WAITING_GATE2', { 'review-cases.md': 'VERDICT: PASS' }, { verdict: 'HOLD', summary: 'Nên giữ lại' }).wouldApprove, false));
 test('Gate 5: needs review-results PASS, Release Gate PASS, no bug drafts, smoke not FAIL', () => {
-  const ok = { 'review-results.md': 'VERDICT: PASS', 'report.md': '## Release Gate proposal: PASS\n', 'auth-smoke.json': '{"overall":"PASS"}' };
+  const ok = { 'review-results.md': 'VERDICT: PASS', 'report.md': '## Release Gate proposal: PASS\n', 'auth-smoke.json': '{"overall":"PASS"}', 'playwright-run.md': 'PLAYWRIGHT 346: passed=7 failed=0 skipped=0 | sites SG\n' };
   assert.equal(ev('WAITING_GATE5', ok).wouldApprove, true);
   assert.equal(ev('WAITING_GATE5', { ...ok, 'report.md': 'Release Gate: PASS WITH KNOWN ISSUES' }).wouldApprove, false);
   assert.equal(ev('WAITING_GATE5', { ...ok, 'report.md': 'no proposal here' }).wouldApprove, false);
@@ -60,4 +60,13 @@ test('shadowStats compares with Hugo approvals (newest entry per task/gate)', ()
   ];
   const s = shadowStats(d, (id) => true);
   assert.deepEqual(s, { evaluated: 2, wouldApprove: 1, hugoAlsoApproved: 1, hugoApprovedBotHeld: 1 });
+});
+
+test('Gate 5: task spec results required (missing, FAIL, skipped all block)', () => {
+  const base = { 'review-results.md': 'VERDICT: PASS', 'report.md': 'Release Gate: PASS' };
+  assert.match(ev('WAITING_GATE5', base).blockers.join(), /chưa có kết quả spec/);
+  assert.equal(ev('WAITING_GATE5', { ...base, 'playwright-run.md': 'PLAYWRIGHT 346: passed=6 failed=1 skipped=0' }).wouldApprove, false);
+  assert.equal(ev('WAITING_GATE5', { ...base, 'playwright-run.md': 'PLAYWRIGHT 346: passed=6 failed=0 skipped=1' }).wouldApprove, false);
+  assert.equal(ev('WAITING_GATE5', { ...base, 'playwright-run.md': 'PLAYWRIGHT 346: passed=7 failed=0 skipped=0' }).wouldApprove, true);
+  assert.equal(ev('WAITING_GATE5', base, GO, freshReports(), { requireTaskSpecForGate5: false }).wouldApprove, true);
 });

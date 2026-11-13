@@ -1,0 +1,16 @@
+name: ci
+on:
+  push:
+    branches: [master]
+  pull_request:
+jobs:
+  unit-tests:
+    # node:test only; test\selftest.cmd and test\dashboard-test.ps1 need Windows and stay local.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: node --check bot.mjs
+      - run: node --test test/*.test.mjs

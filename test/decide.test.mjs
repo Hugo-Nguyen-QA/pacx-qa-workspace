@@ -47,3 +47,31 @@ test('logDecision writes once per change', () => {
   assert.equal(logDecision(d, item, advise(item, r, { site: 'SG' })), true);
   assert.equal(JSON.parse(fs.readFileSync(path.join(d, 'decisions.json'), 'utf8')).length, 2);
 });
+
+import { mergedCells, parsePlaywrightRun, readTaskEvidence } from '../lib/decide.mjs';
+
+test('newer quick smoke overrides matrix cells per site/flow, keeps the rest', () => {
+  const matrix = { generatedAt: '2026-11-13T01:00:00Z', cells: [{ site: 'SG', flow: 'login-storefront', status: 'BLOCKED' }, { site: 'SG', flow: 'purchase', status: 'PASS' }] };
+  const smoke = { generatedAt: '2026-11-13T05:00:00Z', cells: [{ site: 'SG', flow: 'login-storefront', status: 'PASS' }] };
+  const c = mergedCells(matrix, smoke);
+  assert.equal(c.find((x) => x.flow === 'login-storefront').status, 'PASS');
+  assert.equal(c.find((x) => x.flow === 'purchase').status, 'PASS');
+  const older = { ...smoke, generatedAt: '2026-11-12T00:00:00Z' };
+  assert.equal(mergedCells(matrix, older).find((x) => x.flow === 'login-storefront').status, 'BLOCKED');
+});
+test('task spec FAIL -> HOLD; skipped -> ASK; missing is reported', () => {
+  const sp = (failed, skipped) => ({ evidence: { spec: { passed: 5, failed, skipped } }, site: 'SG' });
+  assert.equal(advise({ task: '1', stage: 'WAITING_GATE5' }, base(), sp(1, 0)).verdict, 'HOLD');
+  assert.equal(advise({ task: '1', stage: 'WAITING_GATE5' }, base(), sp(0, 2)).verdict, 'ASK');
+  assert.equal(advise({ task: '1', stage: 'WAITING_GATE5' }, base(), sp(0, 0)).verdict, 'GO');
+  assert.match(advise({ task: '1', stage: 'WAITING_GATE5' }, base(), { site: 'SG' }).reasons.join(), /chưa có kết quả spec/);
+});
+test('task auth-smoke FAIL -> HOLD', () => assert.equal(advise({ task: '1', stage: 'WAITING_GATE2' }, base(), { site: 'SG', evidence: { authSmoke: { overall: 'FAIL' } } }).verdict, 'HOLD'));
+test('parsePlaywrightRun and readTaskEvidence', () => {
+  assert.deepEqual(parsePlaywrightRun('Updated: 2026-11-13 10:00 (x)\n\nPLAYWRIGHT 346: passed=3 failed=1 skipped=2 | sites SG'), { passed: 3, failed: 1, skipped: 2, updated: '2026-11-13 10:00' });
+  assert.equal(parsePlaywrightRun('nothing'), null);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'te-'));
+  fs.writeFileSync(path.join(dir, 'auth-smoke.json'), '{"overall":"PASS"}');
+  const e = readTaskEvidence(dir);
+  assert.equal(e.spec, null); assert.equal(e.authSmoke.overall, 'PASS');
+});
