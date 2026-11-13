@@ -1004,6 +1004,63 @@ function dashboardAction(o = {}) {
     log('auth-bot', `dashboard: triggered ${o.action}`);
     return { message: o.action === 'accounts-check' ? 'Đang kiểm tra toàn bộ tài khoản Vault 4 site...' : 'Đang đối chiếu thẻ test chính thức Stripe & Xendit...' };
   }
+  if (o.action === 'storage-cleanup') {
+    return (async () => {
+      const authRoot = cfg.authBot?.root || 'S:\\pacx-auth-bot';
+      const authCli = path.join(authRoot, cfg.authBot?.cli || 'dist/cli.js');
+      const authUrl = (cfg.authBot?.url || 'http://127.0.0.1:3888').replace(/\/+$/, '');
+      let res = null;
+      try {
+        const r = await fetch(`${authUrl}/api/storage/cleanup`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({}),
+          signal: AbortSignal.timeout(8000),
+        });
+        if (r.ok) res = await r.json();
+      } catch { /* fallback to CLI when daemon is restarting or offline */ }
+      if (!res) {
+        if (!fs.existsSync(authCli)) throw new Error('Chưa build CLI của pacx-auth-bot');
+        const out = spawnSync(process.execPath, [authCli, 'cleanup', '--json'], {
+          cwd: authRoot,
+          encoding: 'utf8',
+          windowsHide: true,
+          timeout: 15000,
+        });
+        if (out.status !== 0) throw new Error(out.stderr?.trim() || `cleanup CLI exit ${out.status}`);
+        res = JSON.parse(String(out.stdout || '{}').trim());
+      }
+      let trimmedLogs = 0;
+      let freedLogBytes = 0;
+      try {
+        const maxBytes = 5 * 1024 * 1024;
+        const keepBytes = 2 * 1024 * 1024;
+        for (const ent of fs.readdirSync(DIRS.logs, { withFileTypes: true })) {
+          if (!ent.isFile() || !ent.name.endsWith('.log')) continue;
+          const p = path.join(DIRS.logs, ent.name);
+          try {
+            const st = fs.statSync(p);
+            if (st.size <= maxBytes) continue;
+            const buf = Buffer.alloc(keepBytes);
+            const fd = fs.openSync(p, 'r');
+            fs.readSync(fd, buf, 0, keepBytes, st.size - keepBytes);
+            fs.closeSync(fd);
+            const nl = buf.indexOf(10);
+            const slice = nl >= 0 ? buf.subarray(nl + 1) : buf;
+            fs.writeFileSync(p, slice);
+            trimmedLogs++;
+            freedLogBytes += Math.max(0, st.size - slice.length);
+          } catch { /* ignore locked log files */ }
+        }
+      } catch { /* ignore */ }
+      const totalFreedMb = ((Number(res?.freedBytes || 0) + freedLogBytes) / (1024 * 1024)).toFixed(2);
+      log('auth-bot', `dashboard: storage-cleanup deletedFiles=${res?.deletedFiles || 0} freedMb=${totalFreedMb}`);
+      return {
+        message: `Đã dọn ${res?.deletedFiles || 0} file ảnh/báo cáo + ${res?.deletedTempEntries || 0} temp (${totalFreedMb} MB${trimmedLogs ? `, cắt ${trimmedLogs} file log` : ''}). Còn ${res?.after?.reportsMb ?? '?'} MB trong reports/ · Prune vault=${res?.prunedVaultAccounts || 0}, MK=${res?.prunedCredentials || 0}.`,
+        cleanup: res,
+      };
+    })();
+  }
   if (o.action === 'retry-blocked') {
     const cleared = clearPreflightCache();
     const dismissed = getDismissedIds();
@@ -1018,7 +1075,7 @@ function dashboardAction(o = {}) {
     }
     return { message: `Đã xoá cache preflight (${cleared}) và chạy lại ${blocked.length} task đang BLOCKED: ${blocked.map((x) => '#' + x.id).join(', ')}.` };
   }
-  throw new Error('action phải là run, approve, stop, abort, delete, set-ai, smoke-quick, smoke-full, accounts-check, gateway-intel hoặc retry-blocked');
+  throw new Error('action phải là run, approve, stop, abort, delete, set-ai, smoke-quick, smoke-full, accounts-check, gateway-intel, storage-cleanup hoặc retry-blocked');
 }
 const dashCtx = () => {
   try { ai = loadAi(HERE, argv); } catch {}
