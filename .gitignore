@@ -5,3 +5,4 @@ logs/
 .generated/
 # personal AI overrides
 config/ai.local.json
+decisions.json
