@@ -38,10 +38,21 @@ const cfg = readJson(path.join(HERE, 'config', 'bot.json'), null);
 if (!cfg) { console.error('config/bot.json missing'); process.exit(1); }
 if (process.env.PACX_BOT_ROOT) cfg.pacxRoot = process.env.PACX_BOT_ROOT; // test hook
 if (process.env.PACX_BOT_AUTHBOT) cfg.authBot = { ...cfg.authBot, root: process.env.PACX_BOT_AUTHBOT }; // test hook
+// --project <id> (config/projects.json): another product whose QA repo has the same layout as the PACX repo. Its tasks,
+// gates and logs live in projects/<id>/ so task numbers never collide with PACX; the primary project is the default.
+const PROJECT_ID = (() => { const i = process.argv.indexOf('--project'); return i > 1 ? process.argv[i + 1] : null; })();
+const PROJ = PROJECT_ID ? loadRegistry().projects.find((p) => p.id === PROJECT_ID) : null;
+if (PROJECT_ID && !PROJ) { console.error(`unknown project "${PROJECT_ID}" (config/projects.json)`); process.exit(2); }
+const OTHER_PROJECT = Boolean(PROJ && !PROJ.primary);
+if (OTHER_PROJECT) {
+  if (!PROJ.qaRoot) { console.error(`project "${PROJECT_ID}" has no QA folder (qaRoot): set it on the dashboard, section Cấu hình`); process.exit(2); }
+  cfg.pacxRoot = PROJ.qaRoot;
+  cfg.defaultSite = PROJ.defaultSite || PROJ.sites[0] || cfg.defaultSite;
+}
 const PACX = cfg.pacxRoot;
 // Runtime data (state, gates, logs, generated prompts) lives in the bot folder; PACX_BOT_HOME moves it (the self-tests
 // use a temp folder so they can never wipe the real state of running tasks).
-const RUN = process.env.PACX_BOT_HOME ? path.resolve(process.env.PACX_BOT_HOME) : HERE;
+const RUN = process.env.PACX_BOT_HOME ? path.resolve(process.env.PACX_BOT_HOME) : OTHER_PROJECT ? path.join(HERE, 'projects', PROJ.id) : HERE;
 const DIRS = {
   state: path.join(RUN, 'state'), slots: path.join(RUN, 'state', 'slots'), gates: path.join(RUN, 'gates'),
   logs: path.join(RUN, 'logs'), gen: path.join(RUN, '.generated'), prompts: path.join(HERE, 'prompts'),
@@ -51,7 +62,7 @@ for (const d of Object.values(DIRS)) fs.mkdirSync(d, { recursive: true });
 const argv = process.argv.slice(2);
 const [cmd, ...rest] = argv;
 const flag = (n) => { const i = rest.indexOf(`--${n}`); return i >= 0 ? rest[i + 1] : undefined; };
-const VALUE_FLAGS = new Set(['--site', '--from', '--profile', '--ai']);
+const VALUE_FLAGS = new Set(['--site', '--from', '--profile', '--ai', '--project']);
 const positional = rest.filter((a, i) => !a.startsWith('--') && !VALUE_FLAGS.has(rest[i - 1])).map((a) => a.replace(/^#/, ''));
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -587,6 +598,8 @@ async function pipeline(id, site, fromStage) {
 async function autoApproveGate(id, site, what) {
   const policy = { ...DEFAULT_AUTO_GATE, ...(cfg.autoGate || {}) };
   if (policy.mode !== 'live' || !policy.gates.includes(what)) return false;
+  // kill switch: `node bot.mjs autogate off` (or the file state/AUTO_GATE_OFF) stops every automatic approval at once
+  if (fs.existsSync(path.join(DIRS.state, 'AUTO_GATE_OFF'))) { log(id, `auto-gate ${what}: OFF (state/AUTO_GATE_OFF), waiting for Hugo`); return false; }
   const stage = what === 'gap' ? 'WAITING_GATE2_GAP' : 'WAITING_GATE2';
   const item = { task: String(id), stage };
   const evalNow = () => {
@@ -1345,6 +1358,15 @@ if (cmd === 'run') {
     console.log(`#${id}: ${q.total} cases | Pass ${q.byResult.Pass} Fail ${q.byResult.Fail} Pending ${q.byResult.Pending} Blocked ${q.byResult.Blocked}${q.passRate != null ? ` (${q.passRate}% pass)` : ''} | API ${q.apiCases} | ${tech}${q.unlabelled ? ` | no technique ${q.unlabelled}` : ''}${q.lanes ? ` | lanes SF ${q.lanes.storefront} Admin ${q.lanes.admin} API ${q.lanes.api}` : ''}`);
     for (const i of q.issues) console.log(`   - ${i}`);
   }
+} else if (cmd === 'autogate') {
+  // kill switch for the live auto-gate (D-WS-179): off = every gate waits for Hugo again, on = back to the policy
+  const off = path.join(DIRS.state, 'AUTO_GATE_OFF');
+  const [sub] = positional;
+  if (sub === 'off') { fs.mkdirSync(DIRS.state, { recursive: true }); fs.writeFileSync(off, new Date().toISOString() + ' turned off by bot autogate off\n'); }
+  else if (sub === 'on') { try { fs.unlinkSync(off); } catch { /* already on */ } }
+  else if (sub && sub !== 'status') { console.error('usage: autogate on|off|status'); process.exit(2); }
+  const pol = { ...DEFAULT_AUTO_GATE, ...(cfg.autoGate || {}) };
+  console.log(`auto-gate: ${fs.existsSync(off) ? 'OFF (kill switch)' : pol.mode} | gates ${pol.gates.join(', ')}`);
 } else if (cmd === 'backup') {
   // nightly backup of non-secret data to the private repo (lib/backup.mjs); runs now
   try { const r = runBackup(backupPaths(), backupOpts()); recordBackup(RUN, new Date(Date.now() + 7 * 3600e3).toISOString().slice(0, 10), r); printBackup(r); }

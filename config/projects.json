@@ -1,6 +1,6 @@
 {
   "_doc": "Danh sách dự án và bot. Sửa trên dashboard (mục Cấu hình, cần đăng nhập) hoặc sửa tay file này. Xem README mục \"Thêm dự án\".",
-  "updatedAt": "2026-11-15T06:40:40.481Z",
+  "updatedAt": "2026-11-15T11:22:55.798Z",
   "updatedBy": "hugo",
   "projects": [
     {
@@ -14,7 +14,9 @@
         "TH",
         "PH"
       ],
-      "primary": true
+      "primary": true,
+      "qaRoot": null,
+      "defaultSite": null
     }
   ],
   "bots": [

@@ -4,8 +4,15 @@ Hệ thống điều phối và thực thi tự động quy trình kiểm thử 
 
 - Mỗi tác vụ AI (AI job) là một tiến trình CLI độc lập có ngữ cảnh mới hoàn toàn (**Claude CLI** hoặc **Gemini CLI**, được điều phối qua module AI).
 - Toàn bộ thao tác Đăng nhập, lấy mã **2FA TOTP** và điền **Thẻ thanh toán Test** được xử lý tự động qua [**pacx-auth-bot**](file:///s:/pacx-auth-bot/README.md) (`S:\pacx-auth-bot`).
-- **Không phụ thuộc thư viện ngoài (Zero npm dependencies)**: Chỉ cần Node.js + Claude CLI (Gemini CLI là tùy chọn).
-- **Tuân thủ tuyệt đối Rulebook**: Mọi job đều chạy với thư mục làm việc (`cwd`) tại `S:\JOB\PACX\PACX`, đọc `CLAUDE.md`, `CONTEXT.md` và các file quy tắc của từng Playbook. Bot **không bao giờ** tự ý sửa mã nguồn PACX, không ghi lên Git, Trello hay Discord. Các cổng kiểm duyệt của Hugo (**Gate 1, Gate 2, Gate 5**) luôn được giữ nguyên.
+- **Không phụ thuộc thư viện ngoài khi chạy**: chỉ cần Node.js + Claude CLI (Gemini CLI là tùy chọn). `npm install` chỉ cần cho lint khi phát triển.
+- **Tuân thủ tuyệt đối Rulebook**: Mọi job đều chạy với thư mục làm việc (`cwd`) tại `S:\JOB\PACX\PACX`, đọc `CLAUDE.md`, `CONTEXT.md` và các file quy tắc của từng Playbook. Bot **không bao giờ** tự ý sửa mã nguồn PACX, không ghi lên Git, Trello hay Discord. Gate 1, Gate 2 và gap tự duyệt khi mọi bằng chứng xanh (D-WS-179; tắt khẩn cấp: `node bot.mjs autogate off`). **Gate 5** luôn là bước Hugo review.
+
+
+**Tài liệu:**
+- [Vận hành hằng ngày](docs/VAN-HANH.md): bật/tắt, tự chạy khi đăng nhập, cảnh báo, công tắc auto-gate, thiếu VPN, lint và test.
+- [Thêm dự án và bot](docs/THEM-DU-AN.md): mục Cấu hình, tài khoản quản trị, chạy QA cho dự án khác (`--project`).
+- [Hosting và sao lưu](docs/HOSTING-VA-SAO-LUU.md): nghiên cứu nền tảng miễn phí, quyết định, sao lưu hằng đêm.
+- [Xử lý sự cố](docs/SU-CO.md).
 
 ---
 
@@ -72,50 +79,7 @@ flowchart TD
 | **`trello-claude-bot`** | Local (:3000) / Cloud | ⚠️ **HYBRID / KHUYÊN DÙNG CHẠY LOCAL** | • **Nếu chạy Local (Khuyên dùng)**: Kết hợp Cloudflare Tunnel hoặc chạy chế độ Poller tự quét Trello mỗi 10–60s. Ưu điểm: gọi trực tiếp `pacx-qa-workspace` và `pacx-auth-bot` với độ trễ 0ms, không lo firewall.<br>• **Nếu deploy Cloud (Render/Railway)**: Chỉ dùng làm Webhook Gateway, khi có task cần chạy phải gửi request về máy local qua tunnel. |
 | **`Cloud Vault 2FA`** | [2fa-cloud-vault.vercel.app](https://2fa-cloud-vault.vercel.app/) | ✅ **ĐÃ DEPLOY CLOUD (Vercel)** | Ứng dụng web xem và đồng bộ 2FA OTP qua Firebase giữa điện thoại và máy tính, an toàn và độc lập với staging. |
 
-#### Hosting và lưu trữ miễn phí: nghiên cứu và quyết định (2026-11-15)
-
-Chi tiết, bảng so sánh và nguồn: tài liệu [Mở rộng bot QA: tài khoản cấu hình dự án và hosting miễn phí](https://claude.ai/artifact/PggUJsbeGFmjiTtmTS5saB). Số liệu kiểm tra ngày 14/11/2026; hạn mức miễn phí thay đổi thường xuyên, nên kiểm tra lại trước khi đổi phương án.
-
-Lưu trữ dữ liệu online thì làm được ngay. Đưa cả 3 bot lên hosting thì làm được về kỹ thuật, nhưng vướng 3 điều:
-1. **VPN:** staging chỉ vào được qua VPN công ty. Bot chạy trên cloud phải mang VPN công ty theo, việc này cần công ty cho phép.
-2. **RAM:** bot điều phối gọi Claude Code, cần ít nhất 4 GB RAM. Nền tảng miễn phí duy nhất đủ là Oracle Cloud A1 (12 GB RAM). Oracle cần thẻ, máy rảnh 7 ngày có thể bị thu hồi, và hay báo hết tài nguyên khi tạo máy.
-3. **Vault:** mật khẩu và khóa 2FA sẽ phải nằm trên máy cloud đó.
-
-Render, Koyeb hay Google Cloud e2-micro chỉ có 0,5 đến 1 GB RAM và hay ngủ khi rảnh, nên chỉ chạy nổi trello-claude-bot.
-
-| Hướng | Cần gì | Kết quả |
-|---|---|---|
-| 1. Lưu trữ online, bot vẫn ở máy (**đang làm**) | Tạo repo riêng tư `pacx-bot-data` | Dữ liệu an toàn trên GitHub |
-| 2. Đưa trello-claude-bot lên Render (Singapore) | Tài khoản Render miễn phí | Webhook vẫn nhận được khi máy tắt; Render ngủ sau 15 phút, mất khoảng 1 phút để thức |
-| 3. Đưa cả 3 bot lên Oracle Cloud A1 | Thẻ, và công ty cho phép đưa VPN lên cloud | Chạy 24/7, không cần máy anh bật |
-
-Hugo quyết ngày 15/11/2026:
-- Chọn **phương án A**: giữ cả 3 bot trên máy hiện tại.
-- Chưa mở dashboard ra internet. Hugo sẽ hỏi công ty trước, hỏi luôn việc đưa dữ liệu thẻ Trello và báo cáo vào repo GitHub cá nhân.
-- Chưa cần tên miền.
-- **Có** sao lưu hằng đêm lên repo GitHub riêng tư `pacx-bot-data`.
-
-Nếu sau này công ty cho mở ra ngoài: dùng Cloudflare Tunnel cùng một lớp đăng nhập ở cửa vào (Cloudflare Access hoặc `PACX_DASH_TOKEN`). Không dùng Quick Tunnel lâu dài: địa chỉ đổi mỗi lần khởi động lại, và nó không chạy được luồng cập nhật trực tiếp (SSE).
-
-#### Sao lưu hằng đêm (`lib/backup.mjs`)
-
-```cmd
-node bot.mjs backup     :: sao lưu ngay
-```
-- `bot watch`, tức là start-all, tự chạy sao lưu mỗi ngày một lần sau 22:00 giờ VN. Cấu hình nằm ở `config/bot.json` → `backup` (`enabled`, `dir`, `remote`, `hour`).
-- Bot chép dữ liệu vào `S:\pacx-bot-data` (một repo git), commit, rồi push lên `https://github.com/Hugo-Nguyen-QA/pacx-bot-data`. Nếu push lỗi thì commit vẫn nằm ở máy, và log ghi rõ lý do.
-- **Có sao lưu:**
-  - từ qa-workspace: `config/projects.json`, `decisions.json`, `state/`, `gates/`, `logs/config-changes.log` và 2000 dòng cuối của `logs/bot.log`;
-  - các file JSON trong `pacx-auth-bot/reports`;
-  - các file JSON trong `trello-claude-bot/data`.
-- **Không bao giờ sao lưu:**
-  - `pacx-auth-bot/data` (tài khoản, mật khẩu, khóa 2FA);
-  - `config/admin.local.json`;
-  - `discord-members-cache.json`;
-  - `source-mirror.git`;
-  - ảnh và thư mục bằng chứng.
-- Token trong link mà báo cáo trích lại (ví dụ link xác minh email) được thay bằng `[redacted]`. File nào vẫn còn dấu hiệu bí mật (mật khẩu, JWT, `otpauth://`, khóa Stripe hoặc GitHub) thì bị bỏ qua và ghi vào `MANIFEST.json`.
-- **Việc còn lại:** Hugo tạo repo **Private** trống tên `pacx-bot-data` tại https://github.com/new (không tạo README), rồi chạy `node bot.mjs backup` để đẩy lần đầu. Máy này chưa cài `gh`, nên bot không tự tạo repo được.
+Hosting miễn phí, lưu trữ và sao lưu hằng đêm: xem [docs/HOSTING-VA-SAO-LUU.md](docs/HOSTING-VA-SAO-LUU.md).
 
 ### 3. Khởi động đồng thời cả 3 Bot trong 1 Terminal (`start-all-bots.cmd`)
 Chỉ cần chạy duy nhất 1 file script [`start-all-bots.cmd`](file:///S:/pacx-qa-workspace/start-all-bots.cmd) (gọi [`lib/start-all.mjs`](file:///S:/pacx-qa-workspace/lib/start-all.mjs)):
@@ -290,44 +254,7 @@ Trang Dashboard tại `http://127.0.0.1:3900` được thiết kế với **bố
 - `POST /api/action`: Thực thi lệnh `run`, `approve`, `stop` từ giao diện web (có bảo vệ chống CSRF/DNS rebinding).
 - `GET /api/admin/me`, `POST /api/admin/login|logout|password`, `GET|POST /api/admin/registry`: tài khoản quản trị và cấu hình dự án (mục Cấu hình, xem dưới).
 
-### Thêm dự án và bot (mục Cấu hình, chỉ tài khoản quản trị) (2026-11-15)
-
-Danh sách dự án và bot nằm trong một file: `config/projects.json` (module `lib/projects.mjs`). Thêm một dự án hoặc một bot là thêm một mục, không sửa code:
-- `start-all-bots.cmd` khởi động mọi bot có `start` và `dir` (bot mới được khởi động ở lần chạy sau).
-- Dashboard kiểm tra `http://127.0.0.1:<port><health>` mỗi vài giây: trả 2xx là online. Nếu JSON có `activity`, `message` hoặc `status`, dòng đó hiện thành "Đang làm" (`status: running` là đang làm, `error` là lỗi).
-- Văn phòng 3D xếp bot theo dự án: mỗi dự án một dãy, tên sơn trên sàn ở đầu dãy, mỗi bot một khu (hình: bàn làm việc, két sắt, bảng Trello, tủ máy chủ). Site của dự án chính là các cột trạng thái.
-- 4 bot có sẵn (pacx-qa-workspace, pacx-auth-bot, trello-claude-bot, dev-watch-bot) giữ bộ đọc dữ liệu riêng (`adapter`); bot thêm mới dùng bộ đọc chung (`generic`).
-
-Tài khoản quản trị (chỉ một tài khoản; ai mở dashboard cũng xem được, nhưng chỉ tài khoản này sửa được cấu hình):
-```cmd
-node bot.mjs admin create hugo   :: tạo tài khoản, in mật khẩu ngẫu nhiên MỘT lần
-node bot.mjs admin reset         :: quên mật khẩu: đặt mật khẩu ngẫu nhiên mới
-node bot.mjs admin show          :: xem tài khoản, dự án, bot và lỗi cấu hình
-```
-Đăng nhập tại `http://127.0.0.1:3900/#config`, đổi mật khẩu ngay trong mục đó.
-
-Cách dùng mục Cấu hình (giao diện 2026-11-15):
-- Mỗi dự án là một thẻ, liệt kê các bot của nó kèm chấm trạng thái: online, đang làm, offline, chưa lưu.
-- Bấm vào thẻ dự án hoặc một bot để mở khung sửa bên phải. Khung sửa có các nhóm Cơ bản, Kết nối, Khởi động cùng start-all và mục Nâng cao.
-- Nút "Kiểm tra kết nối" gọi thử `http://127.0.0.1:<cổng><health>` ngay khi chưa lưu.
-- Lỗi hiện ngay dưới từng ô: trùng mã, trùng cổng, sai định dạng. Còn lỗi thì không lưu được; bấm Lưu sẽ mở thẳng ô bị lỗi.
-- Với dự án hoặc bot mới, mã tự sinh từ tên, ví dụ "Shop Demo Việt" thành `shop-demo-viet`.
-- Phím tắt: **Ctrl+S** để lưu, **Esc** để đóng khung sửa. Mọi thay đổi chỉ được ghi khi bấm "Lưu cấu hình".
-
-An toàn:
-- File `config/admin.local.json` chỉ chứa mã băm scrypt, không chứa mật khẩu, và không đưa lên git.
-- Phiên đăng nhập 12 giờ, cookie HttpOnly SameSite=Strict, mất khi khởi động lại dashboard.
-- Sai mật khẩu 5 lần thì địa chỉ đó bị khóa 15 phút.
-- Mọi lần lưu được kiểm tra (trùng mã, trùng cổng, dự án chưa khai báo, tên npm script). Không tắt được bot điều phối (dashboard). Bản cũ được giữ trong `config/projects.history/` (30 bản gần nhất). Mỗi lần đăng nhập hoặc lưu ghi vào `logs/config-changes.log`.
-- Trình duyệt không bao giờ nhận lệnh chạy hay thư mục của bot (`publicRegistry`).
-
-Ví dụ một bot thêm mới trong `config/projects.json`:
-```json
-{ "id": "shop-x-bot", "project": "shop-x", "name": "shop-x-bot", "label": "Đơn hàng", "port": 3100, "health": "/health",
-  "dir": "S:\\shop-x-bot", "start": ["src/server.js"], "buildScript": "build", "buildCheck": "dist/server.js",
-  "props": "desk", "color": "#14b8a6", "enabled": true, "freePort": false }
-```
-`freePort: true` cho phép start-all tắt tiến trình đang giữ cổng đó trước khi chạy bot. Chỉ bật khi chắc cổng là của bot này.
+Thêm dự án, bot và tài khoản quản trị (mục Cấu hình): xem [docs/THEM-DU-AN.md](docs/THEM-DU-AN.md).
 
 ---
 

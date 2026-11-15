@@ -12,5 +12,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+      - run: npm ci
       - run: node --check bot.mjs
-      - run: node --test test/*.test.mjs
+      - run: npm run lint
+      - run: npm run coverage

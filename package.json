@@ -1,0 +1,16 @@
+{
+  "name": "pacx-qa-workspace",
+  "private": true,
+  "type": "module",
+  "description": "PACX QA orchestrator, unified dashboard (:3900) and project/bot registry",
+  "scripts": {
+    "test": "node --test test/*.test.mjs",
+    "coverage": "node --test --experimental-test-coverage --test-coverage-exclude=test/** --test-coverage-exclude=lib/web/vendor/** test/*.test.mjs",
+    "lint": "eslint ."
+  },
+  "devDependencies": {
+    "@eslint/js": "9.39.5",
+    "eslint": "9.39.5",
+    "globals": "15.15.0"
+  }
+}

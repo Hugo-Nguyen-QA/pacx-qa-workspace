@@ -46,7 +46,7 @@ test('save refuses invalid input, writes valid input with a backup, and reloads 
   assert.equal(ok.ok, true);
   const more = JSON.parse(JSON.stringify(DEFAULT_REGISTRY));
   more.projects.push({ id: 'shop-x', name: 'Shop X', color: '#ff8800', sites: ['vn'] });
-  more.bots.push({ id: 'shop-x-bot', project: 'shop-x', name: 'shop-x-bot', port: 3101, health: '/health', dir: 'S:\shop-x-bot', start: ['server.js'] });
+  more.bots.push({ id: 'shop-x-bot', project: 'shop-x', name: 'shop-x-bot', port: 3101, health: '/health', dir: 'S:/shop-x-bot', start: ['server.js'] });
   const r2 = saveRegistry(more, { file, by: 'test' });
   assert.equal(r2.ok, true);
   assert.equal(fs.readdirSync(path.join(tmp, 'projects.history')).length, 1);
@@ -126,4 +126,17 @@ test('admin: a password reset from another process ends existing web sessions', 
   fs.writeFileSync(process.env.PACX_ADMIN_FILE, JSON.stringify({ ...acc, passwordChangedAt: new Date(Date.now() + 1000).toISOString() }));
   assert.equal(admin.sessionUser(s.token), null);
   delete process.env.PACX_ADMIN_FILE;
+});
+
+test('another project can carry its own QA folder and default site', () => {
+  const r = JSON.parse(JSON.stringify(DEFAULT_REGISTRY));
+  r.projects.push({ id: 'shop-x', name: 'Shop X', sites: ['VN', 'SG'], qaRoot: 'S:/JOB/ShopX', defaultSite: 'vn' });
+  const n = normalizeRegistry(r);
+  assert.deepEqual(n.errors, []);
+  const p = n.projects.find((x) => x.id === 'shop-x');
+  assert.equal(p.qaRoot, 'S:/JOB/ShopX'); assert.equal(p.defaultSite, 'VN');
+  r.projects[1].qaRoot = 'relative/folder';
+  assert.match(normalizeRegistry(r).errors.join(' '), /đường dẫn đầy đủ/);
+  r.projects[1].qaRoot = 'S:/JOB/ShopX'; r.projects[1].defaultSite = 'TH';
+  assert.match(normalizeRegistry(r).warnings.join(' '), /không nằm trong danh sách site/);
 });

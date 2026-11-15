@@ -13,3 +13,9 @@ config/admin.local.json
 config/projects.history/
 config/*.tmp
 
+
+# npm
+node_modules/
+coverage/
+# runtime data of other projects (bot.mjs --project <id>)
+projects/

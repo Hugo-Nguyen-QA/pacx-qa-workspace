@@ -389,6 +389,11 @@ a.hcard:hover { border-color: var(--px-line-strong); }
 .cfgx-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .cfgx-foot { display: flex; align-items: center; gap: 10px; padding: 12px 18px; border-top: 1px solid var(--px-line); background: var(--px-surface-2); }
 .cfgx-pwcard .cfgx-row { margin-bottom: 12px; }
+.cfgx-gate { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 20px; padding: 14px 18px; }
+.cfgx-gate-t { flex: 1; min-width: 220px; }
+.cfgx-gate-t b { display: block; }
+.cfgx-gate-t small { color: var(--px-ink-3); font-size: var(--px-fs-sm); }
+.cfgx-gate-sw { grid-column: auto; width: auto; align-items: center; }
 .cfgx-log summary { cursor: pointer; }
 .cfgx-log ul { margin: 10px 0 0; padding-left: 18px; display: grid; gap: 5px; font-size: var(--px-fs-sm); }
 @media (max-width: 600px) { .cfgx-foot .small { display: none; } }
