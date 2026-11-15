@@ -11,7 +11,9 @@ Steps
    - `DEPTH-03`: every Coverage-model dimension marked applicable in analysis.md and every related area marked IN has a case.
    - `DEPTH-04`: every "Not handled by the code" item of analysis.md has a case that would expose it.
    - `DEPTH-05`: the set is not a mirror of the code paths only: at least one third of the cases come from business rules, AC or staging behaviour rather than from a code branch.
+   - `TECH-01`: plan.md has the AC x technique matrix; every AC uses at least one black-box technique (EP / BVA / Decision Table / State Transition / Pairwise) and, when the diff touches it, a White-Box Gap case; a rule with 3+ factors has a Pairwise set that covers every pair (check 3 pairs yourself).
+   - `TECH-02`: API cases (Expected Result "The API should return") cover, where the endpoint has them: authorized answer, no token / wrong role (401/403), invalid input (4xx, never 5xx), and Multi-Organization isolation; each is in the `api` lane of lanes.json unless it needs a page.
    Add 3 cases you would add yourself if you were trying to break this feature; if any of them is not covered, `DEPTH-02` or `DEPTH-04` FAILs with that case in the Fix list.
-3. Write `outputs/reports/{{ID}}/review-cases.md`: first line exactly `VERDICT: PASS` (100% of the applicable mandatory items pass, `DEPTH-01..05` included) or `VERDICT: FAIL`, then the item table (`TC-01`..`TC-26`, `DEPTH-01`..`DEPTH-05`), then `## Fix list` (one line per required fix, with case numbers and target file) when FAIL.
+3. Write `outputs/reports/{{ID}}/review-cases.md`: first line exactly `VERDICT: PASS` (100% of the applicable mandatory items pass, `DEPTH-01..05` and `TECH-01..02` included) or `VERDICT: FAIL`, then the item table (`TC-01`..`TC-26`, `DEPTH-01`..`DEPTH-05`, `TECH-01`..`TECH-02`), then `## Fix list` (one line per required fix, with case numbers and target file) when FAIL.
 
 Outputs: `outputs/reports/{{ID}}/review-cases.md`, `{{STATUS_FILE}}` (write `DONE` even when the verdict is FAIL; the verdict is read from the file).

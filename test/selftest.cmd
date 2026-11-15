@@ -40,6 +40,24 @@ set FAKE_AUTH_BLOCKED=1
 node bot.mjs run T4
 set FAKE_AUTH_BLOCKED=
 node bot.mjs status
+echo === 6b. smoke gate: staging answers but sign-in FAILs, task BLOCKED, no execute job ===
+if exist "%PACX_BOT_HOME%" rmdir /s /q "%PACX_BOT_HOME%"
+node bot.mjs run T6
+node bot.mjs approve T6 gate2
+set FAKE_AUTH_LOGIN_FAIL=1
+node bot.mjs run T6
+set FAKE_AUTH_LOGIN_FAIL=
+node bot.mjs status
+echo === 6c. API lane runs next to the Chrome lane, then publish ===
+if exist "%PACX_BOT_HOME%" rmdir /s /q "%PACX_BOT_HOME%"
+set FAKE_LANES=api
+set FAKE_NO_FAILS=1
+node bot.mjs run T7
+node bot.mjs approve T7 gate2
+node bot.mjs run T7
+set FAKE_LANES=
+set FAKE_NO_FAILS=
+node bot.mjs status
 echo === 7. lanes (Playwright Storefront + Chrome Admin in parallel), doc, close-out ===
 if exist "%PACX_BOT_HOME%" rmdir /s /q "%PACX_BOT_HOME%"
 mkdir "%T%\tools" 2>nul

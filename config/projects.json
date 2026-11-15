@@ -1,0 +1,109 @@
+{
+  "_doc": "Danh sách dự án và bot. Sửa trên dashboard (mục Cấu hình, cần đăng nhập) hoặc sửa tay file này. Xem README mục \"Thêm dự án\".",
+  "updatedAt": "2026-11-15T06:40:40.481Z",
+  "updatedBy": "hugo",
+  "projects": [
+    {
+      "id": "pacx",
+      "name": "PACX",
+      "description": "",
+      "color": "#3b82f6",
+      "sites": [
+        "SG",
+        "MY",
+        "TH",
+        "PH"
+      ],
+      "primary": true
+    }
+  ],
+  "bots": [
+    {
+      "id": "pacx-qa-workspace",
+      "project": "pacx",
+      "name": "pacx-qa-workspace",
+      "label": "Điều phối QA",
+      "description": "",
+      "adapter": "self",
+      "dir": ".",
+      "port": 3900,
+      "start": [
+        "bot.mjs",
+        "watch"
+      ],
+      "buildScript": null,
+      "buildCheck": null,
+      "health": "/api/state",
+      "page": null,
+      "where": "",
+      "freePort": true,
+      "enabled": true,
+      "color": "#3b82f6",
+      "props": "desk"
+    },
+    {
+      "id": "pacx-auth-bot",
+      "project": "pacx",
+      "name": "pacx-auth-bot",
+      "label": "Auth & 2FA",
+      "description": "",
+      "adapter": "auth",
+      "dir": "S:\\pacx-auth-bot",
+      "port": 3888,
+      "start": [
+        "dist/server.js"
+      ],
+      "buildScript": "build",
+      "buildCheck": "dist/server.js",
+      "health": "/api/status",
+      "page": "/",
+      "where": "",
+      "freePort": true,
+      "enabled": true,
+      "color": "#10b981",
+      "props": "vault"
+    },
+    {
+      "id": "trello-claude-bot",
+      "project": "pacx",
+      "name": "trello-claude-bot",
+      "label": "Trello & Git",
+      "description": "",
+      "adapter": "trello",
+      "dir": "S:\\trello-claude-bot",
+      "port": 3000,
+      "start": [
+        "src/server.js"
+      ],
+      "buildScript": null,
+      "buildCheck": null,
+      "health": "/health",
+      "page": "/dashboard",
+      "where": "",
+      "freePort": true,
+      "enabled": true,
+      "color": "#0284c7",
+      "props": "board"
+    },
+    {
+      "id": "dev-watch-bot",
+      "project": null,
+      "name": "dev-watch-bot",
+      "label": "CVE & EOL",
+      "description": "",
+      "adapter": "devwatch",
+      "dir": "S:\\dev-watch-bot",
+      "port": null,
+      "start": null,
+      "buildScript": null,
+      "buildCheck": null,
+      "health": null,
+      "page": null,
+      "where": "GitHub Actions",
+      "freePort": false,
+      "enabled": true,
+      "color": "#a855f7",
+      "props": "rack"
+    }
+  ]
+}

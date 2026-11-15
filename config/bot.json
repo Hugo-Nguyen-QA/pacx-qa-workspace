@@ -43,6 +43,7 @@
     "retestPlan": 30,
     "stateMerge": 20,
     "executeSf": 120,
+    "executeApi": 60,
     "signin": 5,
     "doc": 120,
     "close": 30
@@ -87,5 +88,13 @@
     "maxMatrixAgeHours": 6,
     "requireTaskSpecForGate5": true,
     "_note": "D-WS-179 (Hugo 2026-11-13): moi viec tu chay, Hugo chi review sau khi test case chay xong. Gate 2 + gap tu duyet that khi xanh; Gate 5 la buoc Hugo review (khong tu duyet). Gate 1 tu keo card o trello-claude-bot (GATE1_AUTO=live). Khong du dieu kien -> task dung o gate, vao danh sach review."
+  },
+  "backup": {
+    "enabled": true,
+    "dir": "S:\\pacx-bot-data",
+    "remote": "https://Hugo-Nguyen-QA@github.com/Hugo-Nguyen-QA/pacx-bot-data.git",
+    "hour": 22,
+    "utcOffsetHours": 7,
+    "maxFileMb": 2
   }
 }

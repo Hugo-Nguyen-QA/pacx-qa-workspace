@@ -1,6 +1,6 @@
 // Fake claude/gemini for the self-test. FAKE_KIND=claude|gemini|gemini-fail. Reads the prompt from stdin and writes
 // what a real job would write. FAKE_REVIEW_FAIL_ONCE=1: the first case review says FAIL (tests the fix round).
-// FAKE_NO_FAILS=1: execution finds no Fail. FAKE_LANES=1: cases-merge splits Storefront/Admin lanes. FAKE_SLOW=<ms>: job duration.
+// FAKE_NO_FAILS=1: execution finds no Fail. FAKE_LANES=1: cases-merge splits Storefront/Admin lanes; FAKE_LANES=api: API + Admin lanes. FAKE_SLOW=<ms>: job duration.
 import fs from 'node:fs'; import path from 'node:path';
 if (process.argv.includes('--version')) { console.log('fake 0.0.0'); process.exit(0); }
 let p = ''; process.stdin.on('data', (d) => (p += d)); process.stdin.on('end', () => {
@@ -19,6 +19,8 @@ let p = ''; process.stdin.on('data', (d) => (p += d)); process.stdin.on('end', (
   const w = (f, s) => fs.writeFileSync(f, typeof s === 'string' ? s : JSON.stringify(s));
   if (key === 'plan') w(path.join(td, 'plan.json'), { modules: [{ key: 'a' }, { key: 'b' }], touchesAuthPayment: /T1/.test(td) });
   if (/^cases-merge/.test(key) && process.env.FAKE_LANES === '1') w(path.join(td, 'lanes.json'), { storefront: [1, 2], admin: [3] });
+  if (/^cases-merge/.test(key) && process.env.FAKE_LANES === 'api') w(path.join(td, 'lanes.json'), { storefront: [], admin: [3], api: [1, 2] });
+  if (key === 'execute-api') w(path.join(td, 'fails-api.json'), { fails: [] });
   if (reportDir && /review-(cases|results)/.test(key)) w(path.join(reportDir, key.includes('results') ? 'review-results.md' : 'review-cases.md'), verdict);
   if (reportDir && /audit$/.test(key)) w(path.join(reportDir, 'report.md'), '## Audit\nok\n## Release Gate\nPASS');
   if (/(^|-)execute$/.test(key)) w(path.join(td, 'fails.json'), { fails });

@@ -10,6 +10,7 @@
  *   node bot.mjs watch [--site SG]         auto every 30 min, Mon-Fri 08:00-18:00 (Asia/Saigon)
  *   node bot.mjs launch <ID> [<ID>...]     one new console window (= one parallel session) per task
  *   node bot.mjs approve <ID> gate2|gap|review|gate5
+ *   node bot.mjs quality [ID...]   (per-task quality: results, techniques, API cases, lanes, issues)
  *   node bot.mjs status | stop <ID> | reset <ID> [jobPrefix] | retest <ID> [caseNo,...]
  *   node bot.mjs ai show|profiles|profile <name>|set <kind> <spec[,spec]>|unset [kind]|test
  *   node bot.mjs doctor
@@ -23,6 +24,10 @@ import { fileURLToPath } from 'node:url';
 import { loadAi, resolveChain, buildCommand, describe, binExists } from './lib/ai.mjs';
 import { startDashboard, readCompanionDiskInfo } from './lib/dashboard.mjs';
 import { advise, logDecision, readTaskEvidence } from './lib/decide.mjs';
+import { readTaskQuality } from './lib/quality.mjs';
+import { readAccount, createAccount } from './lib/admin.mjs';
+import { loadRegistry } from './lib/projects.mjs';
+import { runBackup, backupDue, recordBackup, DEFAULT_BACKUP } from './lib/backup.mjs';
 import { evaluateAutoGate, DEFAULT_AUTO_GATE } from './lib/auto-gate.mjs';
 import { answerQuestion, pendingAnswers, markAnswersApplied, FILE_OK as Q_FILE_OK } from './lib/questions.mjs';
 
@@ -72,7 +77,7 @@ const KIND_META = {
   scan: { browser: true }, plan: { browser: true }, analyzeWorker: { out: true }, analyzeMerge: {}, casesWorker: { out: true },
   casesMerge: {}, reviewCases: { out: true }, sheet: { browser: true }, execute: { browser: true }, reviewResults: { out: true },
   bug: { out: true }, audit: { out: true }, retestPlan: {}, stateMerge: {},
-  executeSf: { playwright: true }, doc: { browser: true }, close: { browser: true },
+  executeSf: { playwright: true }, executeApi: {}, doc: { browser: true }, close: { browser: true },
 };
 const FINISHED = new Set(['WAITING_GATE5', 'DONE', 'CLOSED']);
 
@@ -356,8 +361,10 @@ async function delegateAuthBotRecovery(job, statusLine) {
 
 /**
  * Preflight before a browser execution job: one quick pacx-auth-bot CLI login on the site (~20 s when staging is down).
- * BLOCKED (staging unreachable, e.g. no VPN) stops the task before a 150-minute job starts; a FAIL is only logged
- * (the execute job will meet and report it). Cached per site for 15 minutes across all bot processes — and auto-cleared
+ * BLOCKED (staging unreachable, e.g. no VPN) stops the task before a 150-minute job starts.
+ * Smoke gate (Hugo 2026-11-14): a sign-in FAIL on the site means staging itself is broken, so the task is parked as BLOCKED
+ * (resumed by bot auto / watch once the site is green) instead of recording false FAILs. Exception: a task that touches
+ * auth / payment, where that failure is what it tests: then the FAIL is only logged and the execute job reports it. Cached per site for 15 minutes across all bot processes — and auto-cleared
  * immediately if a fast HTTPS probe confirms VPN has just come back online.
  */
 async function preflight(id, site) {
@@ -374,6 +381,8 @@ async function preflight(id, site) {
         } else {
           throw new Halt('BLOCKED', `preflight ${s}: ${c.reason} (cached ${Math.round((Date.now() - c.at) / 60e3)} min ago)`);
         }
+      } else if (c.loginFail && !planOf(id)?.touchesAuthPayment) {
+        throw new Halt('BLOCKED', `smoke gate ${s}: sign-in FAIL on staging (${c.reason}); the task resumes when the site is green (cached ${Math.round((Date.now() - c.at) / 60e3)} min ago)`);
       } else {
         continue;
       }
@@ -384,10 +393,13 @@ async function preflight(id, site) {
     log(id, `preflight ${s}: pacx-auth-bot login-storefront`);
     const r = spawnSync(process.execPath, [cli, 'login-storefront', '--site', s, '--json'], { cwd: A.root, env: env4child(), encoding: 'utf8', timeout: 180e3, windowsHide: true });
     let doc = null; try { doc = JSON.parse(r.stdout); } catch {}
-    const res = { at: Date.now(), overall: doc?.overall || (r.status === 2 ? 'BLOCKED' : 'UNKNOWN'), reason: doc?.reason || doc?.results?.[0]?.reason || `exit ${r.status}` };
+    const res = { at: Date.now(), overall: doc?.overall || (r.status === 2 ? 'BLOCKED' : 'UNKNOWN'), reason: doc?.reason || doc?.results?.[0]?.reason || `exit ${r.status}`,
+      loginFail: (doc?.results || []).some((x) => x.flow === 'login-storefront' && x.status === 'FAIL') };
     writeJson(cache, res);
     log(id, `preflight ${s}: ${res.overall} ${res.reason}`);
     if (res.overall === 'BLOCKED') throw new Halt('BLOCKED', `preflight ${s}: ${res.reason}`);
+    if (res.loginFail && !planOf(id)?.touchesAuthPayment)
+      throw new Halt('BLOCKED', `smoke gate ${s}: sign-in FAIL on staging (${res.reason}); the task resumes when the site is green`);
   }
 }
 
@@ -490,32 +502,42 @@ async function executeStage(id, site) {
   const lanes = readJson(path.join(td, 'lanes.json'), null);
   const L = cfg.playwrightLane || {};
   const sf = L.enabled && Array.isArray(lanes?.storefront) ? lanes.storefront : [];
-  const finished = sf.length ? isDone(id, 'execute-publish') : isDone(id, 'execute');
+  // API lane (Hugo 2026-11-14): cases checked by request/response alone run through `cli api` with the test account's session token
+  const api = cfg.apiLane?.enabled !== false && Array.isArray(lanes?.api) ? lanes.api : [];
+  const split = sf.length > 0 || api.length > 0;
+  const finished = split ? isDone(id, 'execute-publish') : isDone(id, 'execute');
   if (!finished) await preflight(id, site);
-  if (!sf.length) { need(await runJob(J(id, site, 'execute', 'execute', 'execute', { extras: ['_auth'] }))); return; }
+  if (!split) { need(await runJob(J(id, site, 'execute', 'execute', 'execute', { extras: ['_auth'] }))); return; }
 
   const admin = Array.isArray(lanes.admin) ? lanes.admin : [];
   const targetSites = String(site || cfg.defaultSite).split(/[\s,]+/).filter(Boolean);
   const primarySite = targetSites[0] || 'SG';
   const profile = path.resolve(RUN, L.profileRoot || 'state/pw-profiles', primarySite);
-  const vars = { SF_CASES: sf.join(', '), PW_PROFILE: profile, AUTHBOT_CLI: path.join(cfg.authBot.root, cfg.authBot.cli), SITES: targetSites.join(', ') };
-  log(id, `lanes: Storefront [${sf.join(',')}] in Playwright, Admin [${admin.join(',') || '-'}] in Chrome, in parallel (sites: ${targetSites.join(', ')})`);
-  const sfLane = (async () => {
-    for (const s of targetSites) {
-      const p = path.resolve(RUN, L.profileRoot || 'state/pw-profiles', s);
-      await runCliJob(id, `signin-${s}`, ['signin', '--site', s, '--profile', p, '--json'], { timeoutMin: T.signin || 5, playwright: true });
-    }
-    return runJob(J(id, site, 'execute-sf', 'execute-sf', 'executeSf', { vars }));
-  })();
+  const vars = { SF_CASES: sf.join(', ') || '-', API_CASES: api.join(', ') || '-', PW_PROFILE: profile, AUTHBOT_CLI: path.join(cfg.authBot.root, cfg.authBot.cli), SITES: targetSites.join(', ') };
+  log(id, `lanes: Storefront [${sf.join(',') || '-'}] in Playwright, API [${api.join(',') || '-'}] via cli api, Admin [${admin.join(',') || '-'}] in Chrome, in parallel (sites: ${targetSites.join(', ')})`);
+  const sfLane = sf.length
+    ? (async () => {
+        for (const s of targetSites) {
+          const p = path.resolve(RUN, L.profileRoot || 'state/pw-profiles', s);
+          await runCliJob(id, `signin-${s}`, ['signin', '--site', s, '--profile', p, '--json'], { timeoutMin: T.signin || 5, playwright: true });
+        }
+        return runJob(J(id, site, 'execute-sf', 'execute-sf', 'executeSf', { vars }));
+      })()
+    : Promise.resolve({ status: 'DONE' });
+  const apiLane = api.length ? runJob(J(id, site, 'execute-api', 'execute-api', 'executeApi', { vars })) : Promise.resolve({ status: 'DONE' });
+  const elsewhere = [...sf, ...api];
   const chromeLane = admin.length
     ? runJob(J(id, site, 'execute', 'execute', 'execute', {
         extras: ['_auth'],
-        append: `## Lane split (takes precedence)\nRun ONLY the Admin-lane cases ${admin.join(', ')}. Cases ${sf.join(', ')} run in the Playwright lane at the same time: do not run them and do not touch their Sheet rows (the publish job does).`,
+        append: `## Lane split (takes precedence)\nRun ONLY the Admin-lane cases ${admin.join(', ')}. Cases ${elsewhere.join(', ')} run in the Playwright / API lanes at the same time: do not run them and do not touch their Sheet rows (the publish job does).`,
       }))
     : Promise.resolve({ status: 'DONE' });
-  const [sfRes, chromeRes] = await Promise.all([sfLane, chromeLane]);
-  need(chromeRes); need(sfRes);
-  need(await runJob(J(id, site, 'execute-publish', 'execute-publish', 'execute', { vars })));
+  const [sfRes, apiRes, chromeRes] = await Promise.all([sfLane, apiLane, chromeLane]);
+  need(chromeRes); need(sfRes); need(apiRes);
+  need(await runJob(J(id, site, 'execute-publish', 'execute-publish', 'execute', {
+    vars,
+    append: api.length ? `## API lane (takes precedence where it applies)\nAlso publish API cases ${api.join(', ')} from \`outputs/reports/{{ID}}/execution-api.md\` and \`{{TASK_DIR}}\\fails-api.json\`: upload each \`outputs/evidence/{{ID}}/<No> (<n>) api.json\` to Drive \`#{{ID}}\` as the Proof, Browser/Device \`API (pacx-auth-bot cli api)\`, Note starts \`API lane\`. Merge fails-api into fails.json. When there is no Storefront case, skip every Storefront step.` : undefined,
+  })));
 }
 
 /* ---------- main pipeline (playbook 11) ---------- */
@@ -768,7 +790,7 @@ async function autoOnce(site) {
   // Also auto-recover tasks previously paused in BLOCKED (VPN/staging unreachable) once VPN connects
   const dismissed = getDismissedIds();
   const vpnBlocked = listTasks()
-    .filter((t) => !dismissed.has(String(t.id)) && t.stage === 'BLOCKED' && /staging unreachable|vpn|preflight/i.test(String(t.message || '')))
+    .filter((t) => !dismissed.has(String(t.id)) && t.stage === 'BLOCKED' && /staging unreachable|vpn|preflight|smoke gate/i.test(String(t.message || '')))
     .map((t) => String(t.id))
     .filter((tid) => !resume.includes(tid));
   const extraResume = [];
@@ -1088,7 +1110,7 @@ function dashboardAction(o = {}) {
     if (busyMsg) return { message: busyMsg };
     const entry = { at: Date.now(), pid: null };
     dashBgTasks.set(o.action, entry);
-    fetch(`http://127.0.0.1:3000/api/smoke?mode=${mode}`, { method: 'POST', signal: AbortSignal.timeout(2500) })
+    fetch(`http://127.0.0.1:3000/api/smoke?mode=${mode}`, { method: 'POST', headers: { 'x-pacx-dash': '1' }, signal: AbortSignal.timeout(2500) })
       .catch(() => {
         const authCli = path.join(cfg.authBot?.root || 'S:\\pacx-auth-bot', cfg.authBot?.cli || 'dist/cli.js');
         if (fs.existsSync(authCli)) {
@@ -1195,6 +1217,27 @@ const rawSite = flag('site') || cfg.defaultSite;
 const parsedSites = String(rawSite).split(/[\s,]+/).filter(Boolean).map((s) => s.toUpperCase());
 const validSites = parsedSites.filter((s) => ['SG', 'MY', 'TH', 'PH'].includes(s));
 const site = validSites.length ? validSites.join(', ') : cfg.defaultSite;
+function backupOpts() { return { ...DEFAULT_BACKUP, ...(cfg.backup || {}) }; }
+function backupPaths() {
+  return { qaRoot: HERE, runDir: RUN, authRoot: cfg.authBot?.root || 'S:\\pacx-auth-bot', trelloRoot: process.env.PACX_BOT_TRELLOBOT || 'S:\\trello-claude-bot' };
+}
+function printBackup(r) {
+  console.log(`backup ${r.at}: ${r.copied} file -> ${r.dir} | commit ${r.commit || '(không đổi)'} | push ${r.push}`);
+  for (const x of r.skipped) console.log(`  bỏ qua ${x.file}: ${x.why}`);
+}
+/** Once a day after cfg.backup.hour (local), from the watch loop. Never in isolated self-tests (PACX_BOT_HOME). */
+function nightlyBackup() {
+  const o = backupOpts();
+  if (o.enabled === false || process.env.PACX_BOT_HOME) return;
+  const day = backupDue(RUN, o);
+  if (!day) return;
+  // its own process: git (and a slow push) must never freeze the dashboard that runs in this watch process
+  recordBackup(RUN, day, { started: new Date().toISOString() }); // once a day even if the child fails
+  const child = spawn(process.execPath, [path.join(HERE, 'bot.mjs'), 'backup'], { cwd: HERE, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+  let out = ''; child.stdout.on('data', (d) => { out += d; }); child.stderr.on('data', (d) => { out += d; });
+  child.on('close', (code) => log('backup', (code === 0 ? '' : 'lỗi (exit ' + code + ') ') + (out.trim().split(/\r?\n/)[0] || '')));
+}
+
 if (cmd === 'run') {
   if (!positional.length) { console.error('usage: run <ID> [<ID> ...] [--site SG] [--from stage] [--profile p] [--ai kind=spec]'); process.exit(2); }
   summary(await Promise.all(positional.map((id) => runTask(id, site, flag('from')))));
@@ -1231,6 +1274,7 @@ if (cmd === 'run') {
   for (;;) {
     if (inWatchWindow()) { try { const res = await autoOnce(site); if (res.length) summary(res); } catch (e) { log('watch', `error ${e.message}`); } }
     else log('watch', 'outside working hours, sleeping');
+    nightlyBackup();
     fs.writeFileSync(wl, JSON.stringify({ pid: process.pid, at: Date.now() }));
     await sleep(every);
   }
@@ -1291,6 +1335,39 @@ if (cmd === 'run') {
   try { if (!id) throw new Error('missing ID'); approveGate(id, what); }
   catch (e) { console.error(`usage: approve <ID> gate2|gap|review|gate5  (${e.message})`); process.exit(2); }
   console.log(`#${id}: ${what} recorded. Continue: node bot.mjs run ${id}`);
+} else if (cmd === 'quality') {
+  // per-task quality report: results, techniques, API cases, lanes, AC x technique matrix, issues (lib/quality.mjs)
+  const ids = positional.length ? positional : listTasks().map((t) => String(t.id));
+  for (const id of ids) {
+    const q = readTaskQuality(PACX, id, taskDir(id));
+    if (!q) { console.log(`#${id}: no project/test-cases/${id}.csv`); continue; }
+    const tech = Object.entries(q.byTechnique).filter(([, n]) => n).map(([t, n]) => `${t} ${n}`).join(', ') || '-';
+    console.log(`#${id}: ${q.total} cases | Pass ${q.byResult.Pass} Fail ${q.byResult.Fail} Pending ${q.byResult.Pending} Blocked ${q.byResult.Blocked}${q.passRate != null ? ` (${q.passRate}% pass)` : ''} | API ${q.apiCases} | ${tech}${q.unlabelled ? ` | no technique ${q.unlabelled}` : ''}${q.lanes ? ` | lanes SF ${q.lanes.storefront} Admin ${q.lanes.admin} API ${q.lanes.api}` : ''}`);
+    for (const i of q.issues) console.log(`   - ${i}`);
+  }
+} else if (cmd === 'backup') {
+  // nightly backup of non-secret data to the private repo (lib/backup.mjs); runs now
+  try { const r = runBackup(backupPaths(), backupOpts()); recordBackup(RUN, new Date(Date.now() + 7 * 3600e3).toISOString().slice(0, 10), r); printBackup(r); }
+  catch (e) { console.error('backup: ' + e.message); process.exit(1); }
+} else if (cmd === 'admin') {
+  // dashboard admin account (section "Cấu hình"): only this account may change projects and bots on the web
+  const [sub, name] = positional;
+  try {
+    if (sub === 'create' || sub === 'reset') {
+      const acc = readAccount();
+      const user = name || acc?.username;
+      if (!user) throw new Error('usage: admin create <ten-dang-nhap>');
+      if (sub === 'create' && acc && acc.username.toLowerCase() !== user.toLowerCase()) throw new Error(`da co tai khoan "${acc.username}". Dat lai mat khau: node bot.mjs admin reset`);
+      const pw = createAccount(user);
+      console.log(`Tai khoan quan tri: ${user}\nMat khau (chi hien 1 lan, hay doi tren web muc Cau hinh): ${pw}\nDang nhap: http://127.0.0.1:${cfg.dashboardPort || 3900}/#config`);
+    } else if (sub === 'show' || !sub) {
+      const acc = readAccount();
+      console.log(acc ? `Tai khoan: ${acc.username} (tao ${acc.createdAt}, doi mat khau ${acc.passwordChangedAt})` : 'Chua co tai khoan. Tao: node bot.mjs admin create <ten>');
+      const reg = loadRegistry();
+      console.log(`Du an: ${reg.projects.map((p) => p.id + (p.primary ? '*' : '')).join(', ')} | Bot: ${reg.bots.map((b) => b.id + (b.enabled ? '' : '(tat)')).join(', ')}`);
+      for (const e of [...reg.errors, ...reg.warnings]) console.log(`  ! ${e}`);
+    } else throw new Error('usage: admin create <ten> | admin reset | admin show');
+  } catch (e) { console.error(e.message); process.exit(2); }
 } else if (cmd === 'status') {
   printStatus();
 } else if (cmd === 'stop') {
@@ -1334,7 +1411,7 @@ if (cmd === 'run') {
   ok(fs.existsSync(path.join(cfg.authBot.root, 'chrome-extension', 'content-script.js')), 'pacx-auth-bot extension build (load it in the PACX-QA Chrome profile)');
   ok(binExists('playwright-cli'), 'playwright-cli (Storefront lane)');
   ok(fs.existsSync(path.join(PACX, 'tools', 'close-task.cmd')), 'tools/close-task.cmd (close-out)');
-  for (const k of ['_common', '_autonomy', '_auth', 'scan', 'plan', 'analyze-worker', 'analyze-merge', 'cases-worker', 'cases-merge', 'review-cases', 'sheet', 'execute', 'review-results', 'bug', 'audit', 'state-merge', 'retest-plan', 'retest-execute', 'sheet-gap', 'execute-sf', 'execute-publish', 'doc', 'close', 'answers-apply'])
+  for (const k of ['_common', '_autonomy', '_auth', 'scan', 'plan', 'analyze-worker', 'analyze-merge', 'cases-worker', 'cases-merge', 'review-cases', 'sheet', 'execute', 'review-results', 'bug', 'audit', 'state-merge', 'retest-plan', 'retest-execute', 'sheet-gap', 'execute-sf', 'execute-api', 'execute-publish', 'doc', 'close', 'answers-apply'])
     ok(fs.existsSync(path.join(DIRS.prompts, `${k}.md`)), `prompt ${k}`);
   showAi();
 } else {

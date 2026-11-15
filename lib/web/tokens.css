@@ -1,0 +1,159 @@
+/*
+ * PACX shared design tokens (v1). One copy per repo, no cross-repo runtime dependency:
+ *   pacx-qa-workspace/lib/web/tokens.css   (master copy)
+ *   pacx-auth-bot/src/ui-tokens.ts          (inlined into the :3888 dashboard)
+ *   pacx-auth-bot/chrome-extension/tokens.css
+ *   trello-claude-bot/src/ui-tokens.js      (inlined into the :3000 dashboard)
+ * Light palette on :root, dark palette on [data-theme="dark"]. daynight.js sets data-theme from the real sun position
+ * in Ho Chi Minh City (or a manual override). Without JS the OS colour scheme decides.
+ */
+:root {
+  color-scheme: light;
+  --px-font-sans: "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, Roboto, "Helvetica Neue", Arial, sans-serif;
+  --px-font-mono: "Cascadia Mono", Consolas, "SFMono-Regular", Menlo, monospace;
+  --px-fs-xs: 11px;
+  --px-fs-sm: 12px;
+  --px-fs-md: 13.5px;
+  --px-fs-lg: 15px;
+  --px-fs-xl: 18px;
+  --px-fs-2xl: 24px;
+  --px-fs-3xl: 30px;
+  --px-lh: 1.5;
+  --px-sp-1: 4px;
+  --px-sp-2: 8px;
+  --px-sp-3: 12px;
+  --px-sp-4: 16px;
+  --px-sp-5: 20px;
+  --px-sp-6: 24px;
+  --px-sp-8: 32px;
+  --px-r-sm: 6px;
+  --px-r-md: 10px;
+  --px-r-lg: 14px;
+  --px-r-pill: 999px;
+  --px-ease: cubic-bezier(.2, .7, .2, 1);
+  --px-dur: 180ms;
+
+  --px-bg: #f3f5f8;
+  --px-surface: #ffffff;
+  --px-surface-2: #f7f9fb;
+  --px-surface-3: #edf1f5;
+  --px-line: #e1e6ed;
+  --px-line-strong: #c9d1dc;
+  --px-ink: #121826;
+  --px-ink-2: #3f4857;
+  --px-ink-3: #687284;
+  --px-accent: #2563eb;
+  --px-accent-ink: #ffffff;
+  --px-accent-soft: #e3ebfd;
+  --px-focus: #2563eb;
+  --px-shadow-1: 0 1px 2px rgba(16, 24, 40, .06), 0 1px 3px rgba(16, 24, 40, .05);
+  --px-shadow-2: 0 6px 18px rgba(16, 24, 40, .08), 0 2px 6px rgba(16, 24, 40, .05);
+
+  --px-pass: #15803d;
+  --px-pass-bg: #dcf5e4;
+  --px-fail: #c0262d;
+  --px-fail-bg: #fde4e4;
+  --px-blocked: #c2410c;
+  --px-blocked-bg: #ffeddc;
+  --px-waiting: #a16207;
+  --px-waiting-bg: #fdf1cf;
+  --px-running: #1d4ed8;
+  --px-running-bg: #dde8fe;
+  --px-skipped: #64748b;
+  --px-skipped-bg: #eceff4;
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --px-bg: #0c1017;
+  --px-surface: #131923;
+  --px-surface-2: #182030;
+  --px-surface-3: #1e2738;
+  --px-line: #263043;
+  --px-line-strong: #34405a;
+  --px-ink: #e8ecf3;
+  --px-ink-2: #b7c0cf;
+  --px-ink-3: #8b95a7;
+  --px-accent: #6d9dff;
+  --px-accent-ink: #0b1220;
+  --px-accent-soft: #1b2a4a;
+  --px-focus: #8db3ff;
+  --px-shadow-1: 0 1px 2px rgba(0, 0, 0, .4);
+  --px-shadow-2: 0 8px 24px rgba(0, 0, 0, .45);
+
+  --px-pass: #4ade80;
+  --px-pass-bg: #123222;
+  --px-fail: #ff8a8a;
+  --px-fail-bg: #3a1618;
+  --px-blocked: #fb9a5b;
+  --px-blocked-bg: #3a2312;
+  --px-waiting: #f5c451;
+  --px-waiting-bg: #352a10;
+  --px-running: #8fb4ff;
+  --px-running-bg: #172748;
+  --px-skipped: #94a3b8;
+  --px-skipped-bg: #1d2533;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme]) {
+    color-scheme: dark;
+    --px-bg: #0c1017;
+    --px-surface: #131923;
+    --px-surface-2: #182030;
+    --px-surface-3: #1e2738;
+    --px-line: #263043;
+    --px-line-strong: #34405a;
+    --px-ink: #e8ecf3;
+    --px-ink-2: #b7c0cf;
+    --px-ink-3: #8b95a7;
+    --px-accent: #6d9dff;
+    --px-accent-ink: #0b1220;
+    --px-accent-soft: #1b2a4a;
+    --px-focus: #8db3ff;
+    --px-pass: #4ade80;
+    --px-pass-bg: #123222;
+    --px-fail: #ff8a8a;
+    --px-fail-bg: #3a1618;
+    --px-blocked: #fb9a5b;
+    --px-blocked-bg: #3a2312;
+    --px-waiting: #f5c451;
+    --px-waiting-bg: #352a10;
+    --px-running: #8fb4ff;
+    --px-running-bg: #172748;
+    --px-skipped: #94a3b8;
+    --px-skipped-bg: #1d2533;
+  }
+}
+
+/* ---- shared primitives (class names prefixed px- so they never clash with page styles) ---- */
+.px-status { display: inline-flex; align-items: center; gap: 5px; padding: 2px 8px; border-radius: var(--px-r-pill); font: 600 var(--px-fs-xs)/1.5 var(--px-font-sans); letter-spacing: .2px; white-space: nowrap; background: var(--px-skipped-bg); color: var(--px-skipped); }
+.px-status::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; flex-shrink: 0; }
+.px-status.is-pass { background: var(--px-pass-bg); color: var(--px-pass); }
+.px-status.is-fail { background: var(--px-fail-bg); color: var(--px-fail); }
+.px-status.is-blocked { background: var(--px-blocked-bg); color: var(--px-blocked); }
+.px-status.is-waiting { background: var(--px-waiting-bg); color: var(--px-waiting); }
+.px-status.is-running { background: var(--px-running-bg); color: var(--px-running); }
+.px-status.is-skipped { background: var(--px-skipped-bg); color: var(--px-skipped); }
+.px-status.is-running::before { animation: pxPulse 1.4s ease-in-out infinite; }
+@keyframes pxPulse { 0%, 100% { opacity: .35; } 50% { opacity: 1; } }
+
+/* shared header used by the fallback pages (:3888, :3000) */
+.px-shellbar { position: sticky; top: 0; z-index: 100; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; padding: 8px 16px; background: var(--px-surface); color: var(--px-ink); border-bottom: 1px solid var(--px-line); font: 500 var(--px-fs-sm)/1.4 var(--px-font-sans); box-shadow: var(--px-shadow-1); }
+.px-shellbar__brand { display: inline-flex; align-items: center; gap: 8px; font-weight: 700; font-size: var(--px-fs-md); color: var(--px-ink); text-decoration: none; }
+.px-shellbar__brand svg { width: 20px; height: 20px; color: var(--px-accent); }
+.px-shellbar__sub { color: var(--px-ink-3); font-weight: 500; }
+.px-shellbar__spacer { flex: 1; }
+.px-shellbar__link { display: inline-flex; align-items: center; gap: 6px; padding: 5px 11px; border-radius: var(--px-r-sm); background: var(--px-accent); color: var(--px-accent-ink); text-decoration: none; font-weight: 600; }
+.px-shellbar__link:hover { filter: brightness(1.08); }
+.px-shellbar__link svg { width: 14px; height: 14px; }
+
+/* day/night segmented control (built by daynight.js mountControl) */
+.px-theme { display: inline-flex; align-items: center; gap: 2px; padding: 2px; border: 1px solid var(--px-line); border-radius: var(--px-r-sm); background: var(--px-surface-2); }
+.px-theme button { display: inline-flex; align-items: center; gap: 5px; padding: 3px 8px; border: 0; border-radius: 4px; background: transparent; color: var(--px-ink-3); font: 600 var(--px-fs-xs)/1.4 var(--px-font-sans); cursor: pointer; }
+.px-theme button svg { width: 13px; height: 13px; }
+.px-theme button[aria-pressed="true"] { background: var(--px-surface); color: var(--px-ink); box-shadow: var(--px-shadow-1); }
+.px-theme button:focus-visible { outline: 2px solid var(--px-focus); outline-offset: 1px; }
+.px-theme__info { padding: 0 6px; color: var(--px-ink-3); font: 500 var(--px-fs-xs)/1.4 var(--px-font-sans); white-space: nowrap; }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; scroll-behavior: auto !important; }
+}

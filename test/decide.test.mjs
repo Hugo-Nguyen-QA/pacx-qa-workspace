@@ -75,3 +75,21 @@ test('parsePlaywrightRun and readTaskEvidence', () => {
   const e = readTaskEvidence(dir);
   assert.equal(e.spec, null); assert.equal(e.authSmoke.overall, 'PASS');
 });
+test('FAIL of a flow not yet verified on staging -> ASK, not HOLD', () => {
+  const r = base(); r.authMatrix.cells.push({ site: 'SG', flow: 'data-import', status: 'FAIL', reason: 'selector', verified: false });
+  const a = advise({ task: '1', stage: 'WAITING_GATE2' }, r, { site: 'SG' });
+  assert.equal(a.verdict, 'ASK'); assert.ok(a.reasons.some((x) => /chưa kiểm chứng/.test(x)));
+});
+test('impact run FAIL on a verified flow of the task site -> HOLD', () => {
+  const r = base(); r.authImpact = { trigger: 'commit abc', cells: [{ site: 'SG', flow: 'purchase', status: 'FAIL', reason: 'x' }] };
+  assert.equal(advise({ task: '1', stage: 'WAITING_GATE2' }, r, { site: 'SG' }).verdict, 'HOLD');
+});
+
+test('an impact FAIL older than the latest full matrix does not hold the gate', () => {
+  const r = base();
+  r.authMatrix.generatedAt = '2026-11-15T10:00:00Z';
+  r.authImpact = { trigger: 'commit old', endedAt: '2026-11-15T08:00:00Z', cells: [{ site: 'SG', flow: 'purchase', status: 'FAIL', reason: 'x' }] };
+  assert.equal(advise({ task: '1', stage: 'WAITING_GATE5' }, r, { site: 'SG' }).verdict, 'GO');
+  r.authImpact.endedAt = '2026-11-15T11:00:00Z';
+  assert.equal(advise({ task: '1', stage: 'WAITING_GATE5' }, r, { site: 'SG' }).verdict, 'HOLD');
+});

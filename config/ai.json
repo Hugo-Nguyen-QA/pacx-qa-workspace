@@ -45,6 +45,7 @@
         "retestPlan": "claude:opus",
         "stateMerge": "claude:sonnet",
         "executeSf": "claude:sonnet",
+        "executeApi": "claude:sonnet",
         "doc": "claude:opus",
         "close": "claude:sonnet"
       }
@@ -85,6 +86,7 @@
         "retestPlan": "claude:opus",
         "stateMerge": "claude:sonnet",
         "executeSf": "claude:sonnet",
+        "executeApi": "claude:sonnet",
         "doc": "claude:opus",
         "close": "claude:sonnet"
       }
@@ -125,6 +127,7 @@
         "retestPlan": "claude:sonnet",
         "stateMerge": "claude:sonnet",
         "executeSf": "claude:sonnet",
+        "executeApi": "claude:sonnet",
         "doc": "claude:opus",
         "close": "claude:sonnet"
       }
@@ -147,6 +150,7 @@
         "retestPlan": "claude:sonnet",
         "stateMerge": "claude:haiku",
         "executeSf": "claude:sonnet",
+        "executeApi": "claude:sonnet",
         "doc": "claude:opus",
         "close": "claude:sonnet"
       }

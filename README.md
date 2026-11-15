@@ -72,6 +72,51 @@ flowchart TD
 | **`trello-claude-bot`** | Local (:3000) / Cloud | ⚠️ **HYBRID / KHUYÊN DÙNG CHẠY LOCAL** | • **Nếu chạy Local (Khuyên dùng)**: Kết hợp Cloudflare Tunnel hoặc chạy chế độ Poller tự quét Trello mỗi 10–60s. Ưu điểm: gọi trực tiếp `pacx-qa-workspace` và `pacx-auth-bot` với độ trễ 0ms, không lo firewall.<br>• **Nếu deploy Cloud (Render/Railway)**: Chỉ dùng làm Webhook Gateway, khi có task cần chạy phải gửi request về máy local qua tunnel. |
 | **`Cloud Vault 2FA`** | [2fa-cloud-vault.vercel.app](https://2fa-cloud-vault.vercel.app/) | ✅ **ĐÃ DEPLOY CLOUD (Vercel)** | Ứng dụng web xem và đồng bộ 2FA OTP qua Firebase giữa điện thoại và máy tính, an toàn và độc lập với staging. |
 
+#### Hosting và lưu trữ miễn phí: nghiên cứu và quyết định (2026-11-15)
+
+Chi tiết, bảng so sánh và nguồn: tài liệu [Mở rộng bot QA: tài khoản cấu hình dự án và hosting miễn phí](https://claude.ai/artifact/PggUJsbeGFmjiTtmTS5saB). Số liệu kiểm tra ngày 14/11/2026; hạn mức miễn phí thay đổi thường xuyên, nên kiểm tra lại trước khi đổi phương án.
+
+Lưu trữ dữ liệu online thì làm được ngay. Đưa cả 3 bot lên hosting thì làm được về kỹ thuật, nhưng vướng 3 điều:
+1. **VPN:** staging chỉ vào được qua VPN công ty. Bot chạy trên cloud phải mang VPN công ty theo, việc này cần công ty cho phép.
+2. **RAM:** bot điều phối gọi Claude Code, cần ít nhất 4 GB RAM. Nền tảng miễn phí duy nhất đủ là Oracle Cloud A1 (12 GB RAM). Oracle cần thẻ, máy rảnh 7 ngày có thể bị thu hồi, và hay báo hết tài nguyên khi tạo máy.
+3. **Vault:** mật khẩu và khóa 2FA sẽ phải nằm trên máy cloud đó.
+
+Render, Koyeb hay Google Cloud e2-micro chỉ có 0,5 đến 1 GB RAM và hay ngủ khi rảnh, nên chỉ chạy nổi trello-claude-bot.
+
+| Hướng | Cần gì | Kết quả |
+|---|---|---|
+| 1. Lưu trữ online, bot vẫn ở máy (**đang làm**) | Tạo repo riêng tư `pacx-bot-data` | Dữ liệu an toàn trên GitHub |
+| 2. Đưa trello-claude-bot lên Render (Singapore) | Tài khoản Render miễn phí | Webhook vẫn nhận được khi máy tắt; Render ngủ sau 15 phút, mất khoảng 1 phút để thức |
+| 3. Đưa cả 3 bot lên Oracle Cloud A1 | Thẻ, và công ty cho phép đưa VPN lên cloud | Chạy 24/7, không cần máy anh bật |
+
+Hugo quyết ngày 15/11/2026:
+- Chọn **phương án A**: giữ cả 3 bot trên máy hiện tại.
+- Chưa mở dashboard ra internet. Hugo sẽ hỏi công ty trước, hỏi luôn việc đưa dữ liệu thẻ Trello và báo cáo vào repo GitHub cá nhân.
+- Chưa cần tên miền.
+- **Có** sao lưu hằng đêm lên repo GitHub riêng tư `pacx-bot-data`.
+
+Nếu sau này công ty cho mở ra ngoài: dùng Cloudflare Tunnel cùng một lớp đăng nhập ở cửa vào (Cloudflare Access hoặc `PACX_DASH_TOKEN`). Không dùng Quick Tunnel lâu dài: địa chỉ đổi mỗi lần khởi động lại, và nó không chạy được luồng cập nhật trực tiếp (SSE).
+
+#### Sao lưu hằng đêm (`lib/backup.mjs`)
+
+```cmd
+node bot.mjs backup     :: sao lưu ngay
+```
+- `bot watch`, tức là start-all, tự chạy sao lưu mỗi ngày một lần sau 22:00 giờ VN. Cấu hình nằm ở `config/bot.json` → `backup` (`enabled`, `dir`, `remote`, `hour`).
+- Bot chép dữ liệu vào `S:\pacx-bot-data` (một repo git), commit, rồi push lên `https://github.com/Hugo-Nguyen-QA/pacx-bot-data`. Nếu push lỗi thì commit vẫn nằm ở máy, và log ghi rõ lý do.
+- **Có sao lưu:**
+  - từ qa-workspace: `config/projects.json`, `decisions.json`, `state/`, `gates/`, `logs/config-changes.log` và 2000 dòng cuối của `logs/bot.log`;
+  - các file JSON trong `pacx-auth-bot/reports`;
+  - các file JSON trong `trello-claude-bot/data`.
+- **Không bao giờ sao lưu:**
+  - `pacx-auth-bot/data` (tài khoản, mật khẩu, khóa 2FA);
+  - `config/admin.local.json`;
+  - `discord-members-cache.json`;
+  - `source-mirror.git`;
+  - ảnh và thư mục bằng chứng.
+- Token trong link mà báo cáo trích lại (ví dụ link xác minh email) được thay bằng `[redacted]`. File nào vẫn còn dấu hiệu bí mật (mật khẩu, JWT, `otpauth://`, khóa Stripe hoặc GitHub) thì bị bỏ qua và ghi vào `MANIFEST.json`.
+- **Việc còn lại:** Hugo tạo repo **Private** trống tên `pacx-bot-data` tại https://github.com/new (không tạo README), rồi chạy `node bot.mjs backup` để đẩy lần đầu. Máy này chưa cài `gh`, nên bot không tự tạo repo được.
+
 ### 3. Khởi động đồng thời cả 3 Bot trong 1 Terminal (`start-all-bots.cmd`)
 Chỉ cần chạy duy nhất 1 file script [`start-all-bots.cmd`](file:///S:/pacx-qa-workspace/start-all-bots.cmd) (gọi [`lib/start-all.mjs`](file:///S:/pacx-qa-workspace/lib/start-all.mjs)):
 ```powershell
@@ -129,6 +174,7 @@ cd S:\pacx-qa-workspace
 # 4. Bảng điều khiển trực quan (Live Dashboard 3D) & Kiểm tra trạng thái
 .\dashboard.cmd                           # Mở Live Dashboard tại http://127.0.0.1:3900 (watch.cmd cũng tự mở trang này)
 .\bot.cmd status                          # Xem bảng trạng thái các task, vòng retest, các slot đang chạy, PACX LOCK, chi phí
+.\bot.cmd quality 350                     # Báo cáo chất lượng task: PASS/FAIL, kỹ thuật test theo case, case API, làn chạy, ma trận AC x kỹ thuật, thiếu sót
 
 # 5. Phê duyệt các cổng kiểm soát (Gates) của Hugo
 .\bot.cmd approve 350 gate2               # Phê duyệt Gate 2 sau khi Hugo đã duyệt bộ test case trên Google Sheet tab #350
@@ -169,11 +215,11 @@ Mỗi task đi qua chuỗi các giai đoạn (Stages) tuần tự; bên trong m�
 | :--- | :--- | :--- | :--- |
 | **`plan`** | Kiểm tra Gate 1 (thẻ phải ở cột *Internal QA*, chỉ đọc), đọc nội dung thẻ Trello, tách thành 2–6 module. | `claude:opus` (Browser) | `card.md`, `plan.json`, `card-summary.md` |
 | **`analyze`** | Mỗi worker phân tích 1 module (2–6 workers) -> tổng hợp (`analyze-merge`). | `claude:opus` | `analysis.md` |
-| **`cases`** | 4 nhánh thiết kế test case song song (`valid`, `special`, `related`, `api`) -> gộp lại (`cases-merge`). | `claude:opus` | `project/test-cases/<ID>.csv` |
+| **`cases`** | 5 nhánh thiết kế test case song song (`valid`, `special`, `hard`, `related`, `api`); kỹ thuật EP, BVA, Decision Table, State Transition, Pairwise, Error Guessing, White-Box Gap, API; plan.md có ma trận AC x kỹ thuật -> gộp lại (`cases-merge`). | `claude:opus` | `project/test-cases/<ID>.csv` |
 | **`review-cases`** | **Independent Reviewer** kiểm tra độc lập (theo `reviewer-checklist.md` mục 2); nếu FAIL -> tự sửa 1 vòng -> duyệt lại; nếu FAIL lần 2 -> dừng ở `REVIEW_FAILED`. | `claude:sonnet` | `review-cases.md` |
 | **`sheet`** | Ghi bộ test case lên Google Sheet vào tab `#<ID>`. | `claude:sonnet` (Browser) | Tab `#<ID>` trên Sheet |
 | **⏸️ `GATE 2`** | **Chờ Hugo duyệt bộ Test Case trên Google Sheet.** | *(Hugo)* | Chạy: `bot approve <ID> gate2` |
-| **`execute`** | Kiểm tra kết nối Staging (nếu quên bật VPN -> báo `BLOCKED`). Chạy song song 2 làn (Hybrid Lanes) nếu có case Storefront trong `lanes.json`:<br>• **Làn Playwright (`execute-sf`)**: Dùng profile đã đăng nhập bởi `pacx-auth-bot`.<br>• **Làn Chrome (`execute`)**: Chạy các case Admin.<br>Sau đó `execute-publish` tải bằng chứng lên Drive và cập nhật Sheet. | `claude:sonnet` (Browser + Playwright) | `execution.md`, `execution-playwright.md`, bằng chứng (evidence), `fails.json` |
+| **`execute`** | Kiểm tra kết nối Staging (nếu quên bật VPN -> báo `BLOCKED`). Chạy song song 2 làn (Hybrid Lanes) nếu có case Storefront trong `lanes.json`:<br>• **Làn Playwright (`execute-sf`)**: Dùng profile đã đăng nhập bởi `pacx-auth-bot`.<br>• **Làn Chrome (`execute`)**: Chạy các case Admin.<br>• **Làn API (`execute-api`, từ 2026-11-14)**: case trong `lanes.json` mục `api` chạy qua `pacx-auth-bot cli api` bằng token của phiên tài khoản test (không trình duyệt, song song với 2 làn kia).<br>• **Smoke gate**: login-storefront của site FAIL (task không phải về auth/payment) -> task BLOCKED và tự chạy lại khi site xanh, không ghi FAIL giả.<br>Sau đó `execute-publish` tải bằng chứng lên Drive và cập nhật Sheet. | `claude:sonnet` (Browser + Playwright) | `execution.md`, `execution-playwright.md`, bằng chứng (evidence), `fails.json` |
 | **`review-results` (+ `auth-smoke`)** | Reviewer độc lập kiểm tra kết quả (mục 3); nếu `plan.touchesAuthPayment = true`, tự động chạy thêm CLI smoke của `pacx-auth-bot` (`login`, `registration`, `purchase`). | `claude:sonnet` + CLI | `review-results.md`, `auth-smoke.json` |
 | **`bugs` + `audit`** | Tạo báo cáo lỗi cho từng case Fail (song song) + tổng hợp báo cáo kiểm toán (Audit). | `claude:sonnet` | `outputs/bugs/<ID>/`, `report.md` |
 | **`state`** | Giữ khóa `PACX LOCK` và cập nhật các file trạng thái dùng chung của dự án PACX. | `claude:sonnet` | `task-index`, `activity-log`, `briefing`, `handoff` |
@@ -242,6 +288,46 @@ Trang Dashboard tại `http://127.0.0.1:3900` được thiết kế với **bố
 - `GET /api/events`: Danh sách sự kiện chuẩn hóa (hỗ trợ lọc qua query params `projectId`, `workflowId`, `agentId`, `taskId`, `status`, `limit`).
 - `GET /api/events/stream`: Luồng đẩy thời gian thực Server-Sent Events (`state_snapshot` & `telemetry`).
 - `POST /api/action`: Thực thi lệnh `run`, `approve`, `stop` từ giao diện web (có bảo vệ chống CSRF/DNS rebinding).
+- `GET /api/admin/me`, `POST /api/admin/login|logout|password`, `GET|POST /api/admin/registry`: tài khoản quản trị và cấu hình dự án (mục Cấu hình, xem dưới).
+
+### Thêm dự án và bot (mục Cấu hình, chỉ tài khoản quản trị) (2026-11-15)
+
+Danh sách dự án và bot nằm trong một file: `config/projects.json` (module `lib/projects.mjs`). Thêm một dự án hoặc một bot là thêm một mục, không sửa code:
+- `start-all-bots.cmd` khởi động mọi bot có `start` và `dir` (bot mới được khởi động ở lần chạy sau).
+- Dashboard kiểm tra `http://127.0.0.1:<port><health>` mỗi vài giây: trả 2xx là online. Nếu JSON có `activity`, `message` hoặc `status`, dòng đó hiện thành "Đang làm" (`status: running` là đang làm, `error` là lỗi).
+- Văn phòng 3D xếp bot theo dự án: mỗi dự án một dãy, tên sơn trên sàn ở đầu dãy, mỗi bot một khu (hình: bàn làm việc, két sắt, bảng Trello, tủ máy chủ). Site của dự án chính là các cột trạng thái.
+- 4 bot có sẵn (pacx-qa-workspace, pacx-auth-bot, trello-claude-bot, dev-watch-bot) giữ bộ đọc dữ liệu riêng (`adapter`); bot thêm mới dùng bộ đọc chung (`generic`).
+
+Tài khoản quản trị (chỉ một tài khoản; ai mở dashboard cũng xem được, nhưng chỉ tài khoản này sửa được cấu hình):
+```cmd
+node bot.mjs admin create hugo   :: tạo tài khoản, in mật khẩu ngẫu nhiên MỘT lần
+node bot.mjs admin reset         :: quên mật khẩu: đặt mật khẩu ngẫu nhiên mới
+node bot.mjs admin show          :: xem tài khoản, dự án, bot và lỗi cấu hình
+```
+Đăng nhập tại `http://127.0.0.1:3900/#config`, đổi mật khẩu ngay trong mục đó.
+
+Cách dùng mục Cấu hình (giao diện 2026-11-15):
+- Mỗi dự án là một thẻ, liệt kê các bot của nó kèm chấm trạng thái: online, đang làm, offline, chưa lưu.
+- Bấm vào thẻ dự án hoặc một bot để mở khung sửa bên phải. Khung sửa có các nhóm Cơ bản, Kết nối, Khởi động cùng start-all và mục Nâng cao.
+- Nút "Kiểm tra kết nối" gọi thử `http://127.0.0.1:<cổng><health>` ngay khi chưa lưu.
+- Lỗi hiện ngay dưới từng ô: trùng mã, trùng cổng, sai định dạng. Còn lỗi thì không lưu được; bấm Lưu sẽ mở thẳng ô bị lỗi.
+- Với dự án hoặc bot mới, mã tự sinh từ tên, ví dụ "Shop Demo Việt" thành `shop-demo-viet`.
+- Phím tắt: **Ctrl+S** để lưu, **Esc** để đóng khung sửa. Mọi thay đổi chỉ được ghi khi bấm "Lưu cấu hình".
+
+An toàn:
+- File `config/admin.local.json` chỉ chứa mã băm scrypt, không chứa mật khẩu, và không đưa lên git.
+- Phiên đăng nhập 12 giờ, cookie HttpOnly SameSite=Strict, mất khi khởi động lại dashboard.
+- Sai mật khẩu 5 lần thì địa chỉ đó bị khóa 15 phút.
+- Mọi lần lưu được kiểm tra (trùng mã, trùng cổng, dự án chưa khai báo, tên npm script). Không tắt được bot điều phối (dashboard). Bản cũ được giữ trong `config/projects.history/` (30 bản gần nhất). Mỗi lần đăng nhập hoặc lưu ghi vào `logs/config-changes.log`.
+- Trình duyệt không bao giờ nhận lệnh chạy hay thư mục của bot (`publicRegistry`).
+
+Ví dụ một bot thêm mới trong `config/projects.json`:
+```json
+{ "id": "shop-x-bot", "project": "shop-x", "name": "shop-x-bot", "label": "Đơn hàng", "port": 3100, "health": "/health",
+  "dir": "S:\\shop-x-bot", "start": ["src/server.js"], "buildScript": "build", "buildCheck": "dist/server.js",
+  "props": "desk", "color": "#14b8a6", "enabled": true, "freePort": false }
+```
+`freePort: true` cho phép start-all tắt tiến trình đang giữ cổng đó trước khi chạy bot. Chỉ bật khi chắc cổng là của bot này.
 
 ---
 

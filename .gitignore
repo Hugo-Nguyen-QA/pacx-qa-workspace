@@ -6,3 +6,10 @@ logs/
 # personal AI overrides
 config/ai.local.json
 decisions.json
+.playwright-cli/
+
+# dashboard admin account (scrypt hash) and registry backups
+config/admin.local.json
+config/projects.history/
+config/*.tmp
+

@@ -9,7 +9,7 @@ Mandatory style & checklist rules (`tools/pipeline/reviewer-checklist.md` sectio
 - `TC-07`: `Test Description` (WHAT) MUST start with `"Validate "`. `Expected Result` MUST start with `"The system should "` or `"The API should return "` and state concrete, user-observable behavior on staging web.
 - `TC-08`: `Test Scenario` (HOW) MUST be a 1-2 sentence narrative starting with the actor/role and full navigation path (`Portal > ...` or `Storefront > ...`), input, and action. NEVER use `"Precondition:"`, `"Steps:"`, `"Verify:"` labels and NEVER use numbered lists (`1.`, `2.`).
 - `TC-10`: NEVER put internal tags (`[NEEDS VERIFICATION]`, `EXEC:`, `MISMATCH`, `TODO`) inside any CSV cell.
-- `TC-11` / `TC-15`: Put `Backend Function` cases first inside your partition before Frontend cases. Put the test design technique (`EP`, `BVA`, `Decision Table`, `State Transition`, `Error Guessing`, `White-Box Gap`) at the start of `Note`.
+- `TC-11` / `TC-15`: Put `Backend Function` cases first inside your partition before Frontend cases. Put the test design technique (`EP`, `BVA`, `Decision Table`, `State Transition`, `Pairwise`, `Error Guessing`, `White-Box Gap`, `API`) at the start of `Note`. Use `Pairwise` when 3+ factors combine (site x role x gateway, organization x permission x state): cover every pair of values, not the full product.
 - `TC-18`: When the feature touches Orders, Invoices, Subscriptions/Payment history, or Credit, include Multi-Organization corporate isolation cases (Org A vs Org B under the same parent corporate account) and Individual account regression cases.
 - No real PII (`TC-09`). Number from 1; the merge job renumbers. Optimize for risk-based coverage, not count.
 
