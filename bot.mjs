@@ -490,9 +490,23 @@ async function bugsAuditState(id, site, prefix) {
     vars: { CASE_NO: String(f.no), TODAY: today },
   })));
   jobs.push(runJob(J(id, site, `${prefix}audit`, 'audit', 'audit', { out: path.join(reportDir(id), 'report.md') })));
+  // Hugo 2026-11-15: failed cases also go to their own tab at the end of the TEST CASE Sheet (same template as #ID).
+  // Not a blocker: a Sheet that cannot be reached must not hold the bug drafts and the audit.
+  const allFails = readJson(path.join(td, 'fails.json'), { fails: [] }).fails;
+  const sheetFail = allFails.length ? runJob(J(id, site, `${prefix}sheet-fail`, 'sheet-fail', 'sheet', { vars: failTabVars(id, prefix, allFails) })) : null;
   const rs = await Promise.all(jobs);
+  if (sheetFail) { const r = await sheetFail; if (r.status !== 'DONE') log(id, `failure tab not written (${r.status}); the bug drafts and the audit go on`); }
   if (!allDone(rs)) throw new Halt('FAILED', firstBad(rs));
   need(await withPacxLock(id, 'state-merge', () => runJob(J(id, site, `${prefix}state`, 'state-merge', 'stateMerge'))));
+}
+
+/** Tab name and variables of the failure tab: "#353 - Lỗi R0" (first run), "R1".. (retest rounds), "G1".. (gap rounds). */
+function failTabVars(id, prefix, fails) {
+  const m = /^([rg])(\d+)-$/.exec(prefix || '');
+  const label = m ? `${m[1].toUpperCase()}${m[2]}` : 'R0';
+  const d = new Date(Date.now() + 7 * 3600e3);
+  const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  return { ROUND_LABEL: label, TAB_NAME: `#${id} - Lỗi ${label}`, FAIL_CASES: fails.map((f) => f.no).join(', '), TODAY_DM: `${d.getUTCDate()}-${months[d.getUTCMonth()]}` };
 }
 
 function endState(id) {
@@ -1433,7 +1447,7 @@ if (cmd === 'run') {
   ok(fs.existsSync(path.join(cfg.authBot.root, 'chrome-extension', 'content-script.js')), 'pacx-auth-bot extension build (load it in the PACX-QA Chrome profile)');
   ok(binExists('playwright-cli'), 'playwright-cli (Storefront lane)');
   ok(fs.existsSync(path.join(PACX, 'tools', 'close-task.cmd')), 'tools/close-task.cmd (close-out)');
-  for (const k of ['_common', '_autonomy', '_auth', 'scan', 'plan', 'analyze-worker', 'analyze-merge', 'cases-worker', 'cases-merge', 'review-cases', 'sheet', 'execute', 'review-results', 'bug', 'audit', 'state-merge', 'retest-plan', 'retest-execute', 'sheet-gap', 'execute-sf', 'execute-api', 'execute-publish', 'doc', 'close', 'answers-apply'])
+  for (const k of ['_common', '_autonomy', '_auth', 'scan', 'plan', 'analyze-worker', 'analyze-merge', 'cases-worker', 'cases-merge', 'review-cases', 'sheet', 'execute', 'review-results', 'bug', 'audit', 'state-merge', 'retest-plan', 'retest-execute', 'sheet-gap', 'sheet-fail', 'execute-sf', 'execute-api', 'execute-publish', 'doc', 'close', 'answers-apply'])
     ok(fs.existsSync(path.join(DIRS.prompts, `${k}.md`)), `prompt ${k}`);
   showAi();
 } else {

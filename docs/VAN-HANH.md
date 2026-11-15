@@ -54,3 +54,15 @@ Xem [HOSTING-VA-SAO-LUU.md](HOSTING-VA-SAO-LUU.md).
 | trello-claude-bot | `npm test` | `npm run lint` | `npm run coverage` |
 
 CI (GitHub Actions) của cả 3 repo chạy lint và test ở mỗi push hoặc pull request.
+
+## Tab lỗi trong Sheet test case
+
+Từ 2026-11-15, khi một lượt chạy có case Fail, job `sheet-fail` thêm một tab vào **cuối** Sheet TEST CASE (qua Claude in Chrome, như job ghi test case):
+- tên tab: `#<ID> - Lỗi R0` (lượt đầu), `R1`, `R2`... (retest), `G1`... (gap case);
+- nhân bản từ tab `#<ID>`, nên giữ đúng template (header dòng 1-11, 12 cột, định dạng, dropdown);
+- chỉ chứa các case Fail, giữ nguyên số case gốc, `Note` mở đầu bằng `Lỗi R..`; tổng ở đầu tab là Pass 0, Fail = số case lỗi;
+- chạy lại thì cập nhật đúng tab đó, không tạo thêm bản sao; không đổi thứ tự hay sửa tab nào khác, không sửa tab `#<ID>`;
+- trello-claude-bot bỏ qua tab `- Lỗi` khi tìm tab test case của card.
+
+Không vào được Sheet thì job ghi BLOCKED, còn bước nháp bug và audit vẫn chạy tiếp. Gửi bug cho dev vẫn là việc của Hugo.
+Không cần cấp quyền Google Sheets connector: quy tắc PACX (`rules/12`) cho ghi Sheet chỉ qua Chrome.
