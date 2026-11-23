@@ -2926,7 +2926,16 @@ function dashboardAction(o = {}) {
       };
     })();
   }
-  throw new Error('action phải là run, retest, approve, stop, abort, delete, delete-closed, delete-report, delete-task-spec, set-ai, test-ai, doc-scan, doc-toggle, doc-confirm, doc-stop, watch-auto-ai, scan-now, smoke-quick, smoke-full, auto-test, minor-issue-scan, auto-schedule, save-smoke-baseline, clear-smoke-baseline, accounts-check, gateway-intel, storage-cleanup, retry-blocked, qa-suite, db-sync, answer hoặc apply-answers');
+  if (o.action === 'run-backup') {
+    const r = runBackup(backupPaths(), backupOpts());
+    recordBackup(RUN, new Date(Date.now() + 7 * 3600e3).toISOString().slice(0, 10), r);
+    log('backup', `dashboard: ${r.copied} file -> ${r.dir} | commit=${r.commit || 'no-change'} | push=${r.push}`);
+    return {
+      ...r,
+      message: `Backup pacx-bot-data: ${r.copied} file${r.commit ? ` · commit ${r.commit}` : ' (không đổi)'} · push ${r.push}.`,
+    };
+  }
+  throw new Error('action phải là run, retest, approve, stop, abort, delete, delete-closed, delete-report, delete-task-spec, set-ai, test-ai, doc-scan, doc-toggle, doc-confirm, doc-stop, watch-auto-ai, scan-now, smoke-quick, smoke-full, auto-test, minor-issue-scan, auto-schedule, save-smoke-baseline, clear-smoke-baseline, accounts-check, gateway-intel, storage-cleanup, retry-blocked, qa-suite, db-sync, run-backup, answer hoặc apply-answers');
 }
 const dashCtx = () => {
   try { ai = loadAi(HERE, argv); } catch {}
@@ -2945,14 +2954,15 @@ function printBackup(r) {
   console.log(`backup ${r.at}: ${r.copied} file -> ${r.dir} | commit ${r.commit || '(không đổi)'} | push ${r.push}`);
   for (const x of r.skipped) console.log(`  bỏ qua ${x.file}: ${x.why}`);
 }
-/** Once a day after cfg.backup.hour (local), from the watch loop. Never in isolated self-tests (PACX_BOT_HOME). */
+/** Runs automatic git backup to `pacx-bot-data` every `cfg.backup.intervalHours` (6h default). Never in PACX_BOT_HOME tests. */
 function nightlyBackup() {
   const o = backupOpts();
   if (o.enabled === false || process.env.PACX_BOT_HOME) return;
   const day = backupDue(RUN, o);
   if (!day) return;
-  // its own process: git (and a slow push) must never freeze the dashboard that runs in this watch process
-  recordBackup(RUN, day, { started: new Date().toISOString() }); // once a day even if the child fails
+  const ts = new Date().toISOString();
+  // its own process: git (and a slow push) must never freeze the dashboard that runs in this watch/dashboard process
+  recordBackup(RUN, day.slice(0, 10), { started: ts, at: ts }); // prevent duplicate spawn while child runs
   const child = spawn(process.execPath, [path.join(HERE, 'bot.mjs'), 'backup'], { cwd: HERE, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
   let out = ''; child.stdout.on('data', (d) => { out += d; }); child.stderr.on('data', (d) => { out += d; });
   child.on('close', (code) => log('backup', (code === 0 ? '' : 'lỗi (exit ' + code + ') ') + (out.trim().split(/\r?\n/)[0] || '')));
@@ -3041,11 +3051,11 @@ if (cmd === 'run') {
   startDashboard(dashCtx(), dport, cfg.dashboard?.refreshSeconds || 3)
     .on('listening', () => log('watch', `dashboard: http://127.0.0.1:${dport}/`))
     .on('error', () => log('watch', `dashboard port ${dport} busy, not started here`));
-  log('watch', `started: every ${every / 60e3} min, days ${cfg.watch?.days}, ${cfg.watch?.startHour}:00-${cfg.watch?.endHour}:00 (UTC+${cfg.watch?.utcOffsetHours}) | zero-token scan=${usePwScripts} autoResumeAi=${isWatchAutoAiEnabled()}`);
+  log('watch', `started: every ${every / 60e3} min, days ${cfg.watch?.days}, ${cfg.watch?.startHour}:00-${cfg.watch?.endHour}:00 (UTC+${cfg.watch?.utcOffsetHours}) | zero-token scan=${usePwScripts} autoResumeAi=${isWatchAutoAiEnabled()} | backup every ${backupOpts().intervalHours || 24}h`);
   for (;;) {
+    nightlyBackup();
     if (inWatchWindow()) { try { const res = await autoOnce(site, { fromWatch: true }); if (res.length) summary(res); } catch (e) { log('watch', `error ${e.message}`); } }
     else log('watch', 'outside working hours, sleeping');
-    nightlyBackup();
     runScheduledAutomationTick();
     fs.writeFileSync(wl, JSON.stringify({ pid: process.pid, at: Date.now() }));
     await sleep(every);
@@ -3153,6 +3163,8 @@ if (cmd === 'run') {
   const url = `http://127.0.0.1:${port}/`;
   console.log(`dashboard: ${url}  (live, Ctrl+C to stop)`);
   if (!rest.includes('--no-open')) spawn('cmd', ['/c', 'start', '""', url], { detached: true, stdio: 'ignore', windowsVerbatimArguments: true }).unref();
+  setTimeout(nightlyBackup, 5000).unref();
+  setInterval(nightlyBackup, 15 * 60e3).unref();
 } else if (cmd === 'launch') {
   const pass = rest.filter((a, i) => a.startsWith('--') || VALUE_FLAGS.has(rest[i - 1]));
   for (const id of positional) {

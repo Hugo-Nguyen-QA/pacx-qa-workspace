@@ -59,3 +59,13 @@ test('backupDue once per local day after the hour', () => {
   recordBackup(run, '2026-11-15', { copied: 1 });
   assert.equal(backupDue(run, { hour: 22, utcOffsetHours: 7 }, at(23)), null);
 });
+
+test('backupDue supports intervalHours (6h cadence) regardless of time of day', () => {
+  const run = path.join(T, 'run-6h');
+  const t0 = Date.UTC(2026, 10, 23, 2, 0, 0); // 09:00 UTC+7
+  assert.ok(backupDue(run, { intervalHours: 6, utcOffsetHours: 7 }, t0), 'due immediately when never backed up');
+  recordBackup(run, '2026-11-23', { at: new Date(t0).toISOString(), copied: 5 });
+  assert.equal(backupDue(run, { intervalHours: 6, utcOffsetHours: 7 }, t0 + 2 * 3600e3), null, 'not due after 2h');
+  assert.equal(backupDue(run, { intervalHours: 6, utcOffsetHours: 7 }, t0 + 5.9 * 3600e3), null, 'not due before 6h');
+  assert.ok(backupDue(run, { intervalHours: 6, utcOffsetHours: 7 }, t0 + 6 * 3600e3 + 1000), 'due again at 6h+');
+});

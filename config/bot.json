@@ -103,6 +103,7 @@
     "enabled": true,
     "dir": "S:\\work-space\\pacx-bot-data",
     "remote": "https://Hugo-Nguyen-QA@github.com/Hugo-Nguyen-QA/pacx-bot-data.git",
+    "intervalHours": 6,
     "hour": 22,
     "utcOffsetHours": 7,
     "maxFileMb": 2
