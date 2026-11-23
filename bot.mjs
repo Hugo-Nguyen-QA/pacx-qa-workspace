@@ -29,7 +29,7 @@ import { readTaskQuality } from './lib/quality.mjs';
 import { readAccount, createAccount } from './lib/admin.mjs';
 import { loadRegistry } from './lib/projects.mjs';
 import { runBackup, backupDue, recordBackup, DEFAULT_BACKUP } from './lib/backup.mjs';
-import { readFirebaseDbStatus, checkFirestoreHealth, syncAllToFirestore, pullAllFromFirestore, queueFirestoreSync, queueFirestoreDelete } from './lib/firebase-db.mjs';
+import { readFirebaseDbStatus, checkFirestoreHealth, syncAllToFirestore, pullAllFromFirestore, pruneStaleFirestoreData, queueFirestoreSync, queueFirestoreDelete } from './lib/firebase-db.mjs';
 import { evaluateAutoGate, DEFAULT_AUTO_GATE } from './lib/auto-gate.mjs';
 import { answerQuestion, pendingAnswers, markAnswersApplied, autoResolveQuestions, FILE_OK as Q_FILE_OK } from './lib/questions.mjs';
 import { loadPlaywright, findChromeCdpEndpoint, closeCachedCdp, getWindowsDesktopName } from './lib/pw/browser.mjs';
@@ -2451,19 +2451,22 @@ function dashboardAction(o = {}) {
       const authRoot = cfg.authBot?.root || 'S:\\work-space\\pacx-auth-bot';
       const authCli = path.join(authRoot, cfg.authBot?.cli || 'dist/cli.js');
       const authUrl = (cfg.authBot?.url || 'http://127.0.0.1:3888').replace(/\/+$/, '');
+      const purgeAccounts = Boolean(o.purgeTestAccounts);
       let res = null;
       try {
         const r = await fetch(`${authUrl}/api/storage/cleanup`, {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({}),
+          body: JSON.stringify({ purgeTestAccounts: purgeAccounts }),
           signal: AbortSignal.timeout(8000),
         });
         if (r.ok) res = await r.json();
       } catch { /* fallback to CLI when daemon is restarting or offline */ }
       if (!res) {
         if (!fs.existsSync(authCli)) throw new Error('Chưa build CLI của pacx-auth-bot');
-        const out = spawnSync(process.execPath, [authCli, 'cleanup', '--json'], {
+        const cliArgs = [authCli, 'cleanup', '--json'];
+        if (purgeAccounts) cliArgs.push('--purge-accounts');
+        const out = spawnSync(process.execPath, cliArgs, {
           cwd: authRoot,
           encoding: 'utf8',
           windowsHide: true,
@@ -2495,11 +2498,13 @@ function dashboardAction(o = {}) {
           } catch { /* ignore locked log files */ }
         }
       } catch { /* ignore */ }
+      const fbPrune = await pruneStaleFirestoreData({ qaRoot: HERE, runDir: RUN, authRoot, pacxRoot: PACX }).catch(() => ({ deleted: 0 }));
       const totalFreedMb = ((Number(res?.freedBytes || 0) + freedLogBytes) / (1024 * 1024)).toFixed(2);
-      log('auth-bot', `dashboard: storage-cleanup deletedFiles=${res?.deletedFiles || 0} freedMb=${totalFreedMb}`);
+      log('auth-bot', `dashboard: storage-cleanup purgeAccounts=${purgeAccounts} deletedFiles=${res?.deletedFiles || 0} freedMb=${totalFreedMb} fbPruned=${fbPrune?.deleted || 0}`);
       return {
-        message: `Đã dọn ${res?.deletedFiles || 0} file ảnh/báo cáo + ${res?.deletedTempEntries || 0} temp (${totalFreedMb} MB${trimmedLogs ? `, cắt ${trimmedLogs} file log` : ''}). Còn ${res?.after?.reportsMb ?? '?'} MB trong reports/ · Prune vault=${res?.prunedVaultAccounts || 0}, MK=${res?.prunedCredentials || 0}.`,
+        message: `Đã dọn ${res?.deletedFiles || 0} file ảnh/báo cáo + ${res?.deletedTempEntries || 0} temp (${totalFreedMb} MB${trimmedLogs ? `, cắt ${trimmedLogs} file log` : ''}). Prune vault=${res?.prunedVaultAccounts || 0}, MK=${res?.prunedCredentials || 0}, mail=${res?.prunedMailinatorRegistry || 0} (loại trừ ${res?.excludedAccountsTotal ?? 0})${fbPrune?.deleted ? ` · Firestore dọn ${fbPrune.deleted} doc cũ` : ''}.`,
         cleanup: res,
+        firestorePruned: fbPrune?.deleted || 0,
       };
     })();
   }
@@ -3240,8 +3245,11 @@ if (cmd === 'run') {
     } else if (sub === 'pull') {
       const r = await pullAllFromFirestore({ runDir: RUN });
       console.log(`Firebase DB pull (${r.projectId}): restored=${r.restored} documents from Firestore`);
+    } else if (sub === 'prune') {
+      const r = await pruneStaleFirestoreData({ qaRoot: HERE, runDir: RUN, pacxRoot: PACX });
+      console.log(`Firebase DB prune (${r.projectId || '-'}): deleted=${r.deleted} stale docs from Firestore`);
     } else {
-      console.error('usage: node bot.mjs db [status|push|pull]');
+      console.error('usage: node bot.mjs db [status|push|pull|prune]');
       process.exit(2);
     }
   } catch (e) { console.error('db: ' + e.message); process.exit(1); }

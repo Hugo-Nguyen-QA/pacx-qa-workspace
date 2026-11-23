@@ -1070,6 +1070,37 @@ test('firebase-db: sanitize, Firestore typed fields round-trip, JWT auth, push &
     const del404 = await deleteFirestoreDoc('qa_tasks', '999', { webConfig: webCreds, fetchImpl: mockDelFetch });
     assert.equal(del404.ok, true);
     assert.equal(del404.notFound, true);
+
+    // pruneStaleFirestoreData deletes Firestore matrix history docs whose local files were pruned
+    const { pruneStaleFirestoreData } = await import('../lib/firebase-db.mjs');
+    const histStore = new Map([
+      ['auth_matrix_history/matrix-20261120000000', { fields: { kind: { stringValue: 'matrix' } } }],
+      ['auth_matrix_history/matrix-20261123000000', { fields: { kind: { stringValue: 'matrix' } } }],
+    ]);
+    const authTmp = path.join(tmpRoot, 'auth-prune');
+    fs.mkdirSync(path.join(authTmp, 'reports', 'matrix'), { recursive: true });
+    fs.writeFileSync(path.join(authTmp, 'reports', 'matrix', 'matrix-20261123000000.json'), '{}');
+    const mockPruneFetch = async (url, init = {}) => {
+      const u = String(url);
+      if (u.includes('accounts:signInWithPassword')) {
+        return new Response(JSON.stringify({ idToken: 'web-id-tok-1', refreshToken: 'ref-1', expiresIn: '3600' }), { status: 200 });
+      }
+      const docPart = u.split('/documents/')[1]?.split('?')[0] || '';
+      if ((init.method || 'GET') === 'GET' && docPart === 'auth_matrix_history') {
+        const documents = [...histStore.entries()].map(([k, v]) => ({ name: `projects/qa-workspace-69911/databases/(default)/documents/${k}`, fields: v.fields }));
+        return new Response(JSON.stringify({ documents }), { status: 200 });
+      }
+      if ((init.method || 'GET') === 'GET') return new Response(JSON.stringify({ documents: [] }), { status: 200 });
+      if (init.method === 'DELETE') {
+        histStore.delete(docPart);
+        return new Response('{}', { status: 200 });
+      }
+      return new Response('not found', { status: 404 });
+    };
+    const prRes = await pruneStaleFirestoreData({ qaRoot: '', runDir: '', authRoot: authTmp, pacxRoot: '', webConfig: webCreds, fetchImpl: mockPruneFetch });
+    assert.equal(prRes.deleted, 1);
+    assert.equal(histStore.has('auth_matrix_history/matrix-20261120000000'), false);
+    assert.equal(histStore.has('auth_matrix_history/matrix-20261123000000'), true);
   } finally {
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }
