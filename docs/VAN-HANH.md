@@ -43,7 +43,7 @@ Bộ lập lịch 24/7 của pacx-auth-bot bỏ qua lượt chạy khi không c�
 
 ## Sao lưu và hosting
 
-Xem [HOSTING-VA-SAO-LUU.md](HOSTING-VA-SAO-LUU.md).
+Xem [HOSTING-VA-SAO-LUU.md](HOSTING-VA-SAO-LUU.md). Hướng dẫn chạy Hồi quy 4 site & Smoke nhanh: xem [HOI-QUY-VA-SMOKE.md](HOI-QUY-VA-SMOKE.md).
 
 ## Chất lượng code
 

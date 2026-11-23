@@ -22,6 +22,7 @@ import {
   loadAutomationSchedule,
   saveAutomationSchedule,
   shouldRunScheduledAutomation,
+  partitionJestTestFiles,
 } from '../lib/automation-suites.mjs';
 
 test('assertSafeStagingUrl permits PACX staging/local URLs and rejects production or unknown origins', () => {
@@ -395,4 +396,19 @@ test('buildAutomationRollup ranks worst verdict, flags stale and DB-skip warning
   assert.equal(fsm.existsSync(old), false);
   assert.equal(fsm.existsSync(fresh), true);
   fsm.rmSync(dir, { recursive: true, force: true });
+});
+
+test('partitionJestTestFiles separates parallel non-DB specs from sequential setupTestDB specs', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'pacx-jestpart-'));
+  try {
+    fs.mkdirSync(path.join(tmp, 'src', 'modules', 'order'), { recursive: true });
+    fs.mkdirSync(path.join(tmp, 'src', 'modules', 'auth'), { recursive: true });
+    fs.writeFileSync(path.join(tmp, 'src', 'modules', 'order', 'order.service.test.ts'), 'it("works", () => {});');
+    fs.writeFileSync(path.join(tmp, 'src', 'modules', 'auth', 'auth.integration.test.ts'), 'import { setupTestDB } from "../jest/test-database"; setupTestDB();');
+    const p = partitionJestTestFiles(tmp);
+    assert.deepEqual(p.nonDbFiles, ['src/modules/order/order.service.test.ts']);
+    assert.deepEqual(p.dbFiles, ['src/modules/auth/auth.integration.test.ts']);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
 });

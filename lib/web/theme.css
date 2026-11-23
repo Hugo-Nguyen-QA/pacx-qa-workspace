@@ -333,3 +333,41 @@ details[open] > summary { margin-bottom: 8px; }
 @media (max-width: 700px) { .px-status { white-space: normal; } }
 .tip { display: inline; }
 .tip > i { display: inline-grid; vertical-align: -2px; margin-left: 5px; }
+
+/* ============ Operate-mode polish: 2D floor, sticky tables, consistent controls ============ */
+.tbl thead th { position: sticky; top: 0; z-index: 2; }
+.sec.active { animation: secIn 180ms cubic-bezier(.22, 1, .36, 1); }
+
+/* Unified 2D Task Rooms (matches console surface & radius scale) */
+.floor-run { gap: 10px 12px; padding-bottom: 16px; border-bottom-color: var(--px-line); }
+.floor-run input:not([type]), .floor-run input[type="text"], .floor-run select { min-height: 34px; padding: 6px 11px; border-radius: var(--px-r-sm); border-color: var(--px-line-strong); background: var(--px-surface); }
+.site-selector { min-height: 34px; padding: 3px 5px; border-radius: var(--px-r-sm); border-color: var(--px-line-strong); background: var(--px-surface-2); }
+.site-tag { height: 26px; border-radius: 6px; transition: background var(--px-dur), color var(--px-dur), border-color var(--px-dur); }
+.site-chk-item input[type="checkbox"]:checked + .site-tag { background: var(--px-accent-soft); color: var(--px-accent); border-color: color-mix(in srgb, var(--px-accent) 45%, transparent); box-shadow: none; }
+
+.room { border-radius: var(--px-r-lg); border: 1px solid var(--px-line); background: var(--px-surface-2); box-shadow: var(--px-shadow-1); transition: border-color var(--px-dur), box-shadow var(--px-dur); }
+.room.is-live { border-color: color-mix(in srgb, var(--px-running) 55%, var(--px-line)); }
+.room.is-wait { border-color: color-mix(in srgb, var(--px-waiting) 55%, var(--px-line)); }
+.room.is-bad { border-color: color-mix(in srgb, var(--px-fail) 45%, var(--px-line)); }
+.room-head { padding: 12px 16px; gap: 8px 12px; background: var(--px-surface); border-bottom-color: var(--px-line); }
+.room-id { font-family: var(--px-font-display); font-size: 16px; font-weight: 700; letter-spacing: -.015em; font-variant-numeric: tabular-nums; }
+.room-pct, .room-meta, .desk-foot { font-variant-numeric: tabular-nums; }
+.room-bar { height: 6px; width: 132px; border-radius: var(--px-r-pill); background: var(--px-surface-3); }
+.room-bar i { border-radius: var(--px-r-pill); transition: width 420ms var(--px-ease); }
+.track { padding: 10px 16px 4px; gap: 6px; }
+.stg { padding: 3px 10px 3px 21px; font-size: 12px; font-weight: 550; }
+.desks { padding: 12px 16px; gap: 12px; }
+.desk { padding: 12px; border-radius: var(--px-r-md); border-color: var(--px-line); background: var(--px-surface); }
+.comp { padding: 16px; border-radius: var(--px-r-lg); border-color: var(--px-line); background: var(--px-surface); box-shadow: var(--px-shadow-1); }
+.room-foot { padding: 4px 16px 12px; }
+.room-note { padding: 0 16px 12px; }
+
+/* Consistent SVG icon sizing inside .fbtn controls */
+.fbtn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; white-space: nowrap; text-decoration: none; }
+.fbtn svg { width: 14px; height: 14px; flex-shrink: 0; }
+.room-head .fbtn.danger { background: transparent; color: var(--px-fail); border-color: color-mix(in srgb, var(--px-fail) 45%, transparent); }
+.room-head .fbtn.danger:hover { background: var(--px-fail-bg); border-color: var(--px-fail); }
+
+/* Cleanup summary & interactive table selection cues */
+.cleanup-lead { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; color: var(--px-ink-2); font-size: 13px; }
+tr:has(.task-chk:checked) td, tr:has(.cleanup-acc-chk:checked) td { background: color-mix(in srgb, var(--px-accent-soft) 45%, transparent); }

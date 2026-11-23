@@ -1013,21 +1013,38 @@ test('firebase-db: sanitize, Firestore typed fields round-trip, JWT auth, push &
     assert.equal(fetched.botToken, '[redacted]');
 
     fs.mkdirSync(path.join(tmpRoot, 'state', 'automation'), { recursive: true });
+    fs.mkdirSync(path.join(tmpRoot, 'config'), { recursive: true });
     fs.writeFileSync(path.join(tmpRoot, 'state', '360.json'), JSON.stringify({ id: '360', stage: 'cases', password: 'abc' }));
     fs.writeFileSync(path.join(tmpRoot, 'state', 'automation', 'unit-latest.json'), JSON.stringify({ overall: 'PASS', summary: { passed: 10, failed: 0 } }));
+    fs.writeFileSync(path.join(tmpRoot, 'config', 'projects.json'), JSON.stringify({ projects: [{ id: 'pacx' }], bots: [{ id: 'auth' }] }));
+    fs.writeFileSync(path.join(tmpRoot, 'config', 'bot.json'), JSON.stringify({ pipelineMode: 'fast', backup: { enabled: true, intervalHours: 6 } }));
+    fs.writeFileSync(path.join(tmpRoot, 'config', 'ai-local.json').replace('ai-local.json', 'ai.local.json'), JSON.stringify({ profile: 'claude' }));
+    const tmpIntg = path.join(tmpRoot, 'integrations.json');
+    fs.writeFileSync(tmpIntg, JSON.stringify({ postman: { enabled: true, mode: 'remote-minimal' }, databases: [{ id: 'my', port: 27017, ssh: { localPort: 27019 } }] }));
 
-    const pushRes = await syncAllToFirestore({ qaRoot: tmpRoot, runDir: tmpRoot, authRoot: '', trelloRoot: '', pacxRoot: '', serviceAccount: sa, fetchImpl: mockFetch });
+    const pushRes = await syncAllToFirestore({ qaRoot: tmpRoot, runDir: tmpRoot, authRoot: '', trelloRoot: '', pacxRoot: '', integrationsFile: tmpIntg, serviceAccount: sa, fetchImpl: mockFetch });
     assert.equal(pushRes.errors.length, 0);
-    assert.ok(pushRes.synced >= 2);
+    assert.ok(pushRes.synced >= 6);
     assert.ok(store.has('qa_tasks/360'));
+    assert.ok(store.has('qa_config/projects'));
+    assert.ok(store.has('qa_config/bot'));
+    assert.ok(store.has('qa_config/ai-local'));
+    assert.ok(store.has('qa_config/integrations'));
     assert.equal(fromFirestoreFields(store.get('qa_tasks/360')).password, '[redacted]');
 
     const pullRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'pacx-fbpull-'));
+    const pullIntg = path.join(pullRoot, 'integrations.json');
     try {
-      const pullRes = await pullAllFromFirestore({ runDir: pullRoot, authRoot: '', trelloRoot: '', serviceAccount: sa, fetchImpl: mockFetch });
-      assert.ok(pullRes.restored >= 2);
+      const pullRes = await pullAllFromFirestore({ qaRoot: pullRoot, runDir: pullRoot, authRoot: '', trelloRoot: '', integrationsFile: pullIntg, serviceAccount: sa, fetchImpl: mockFetch });
+      assert.ok(pullRes.restored >= 6);
       const restored = JSON.parse(fs.readFileSync(path.join(pullRoot, 'state', '360.json'), 'utf8'));
+      const restoredBot = JSON.parse(fs.readFileSync(path.join(pullRoot, 'config', 'bot.json'), 'utf8'));
+      const restoredAiLocal = JSON.parse(fs.readFileSync(path.join(pullRoot, 'config', 'ai.local.json'), 'utf8'));
+      const restoredIntg = JSON.parse(fs.readFileSync(pullIntg, 'utf8'));
       assert.equal(restored.stage, 'cases');
+      assert.equal(restoredBot.pipelineMode, 'fast');
+      assert.equal(restoredAiLocal.profile, 'claude');
+      assert.equal(restoredIntg.databases[0].ssh.localPort, 27019);
     } finally {
       fs.rmSync(pullRoot, { recursive: true, force: true });
     }
@@ -1071,8 +1088,8 @@ test('firebase-db: sanitize, Firestore typed fields round-trip, JWT auth, push &
     assert.equal(del404.ok, true);
     assert.equal(del404.notFound, true);
 
-    // pruneStaleFirestoreData deletes Firestore matrix history docs whose local files were pruned
-    const { pruneStaleFirestoreData } = await import('../lib/firebase-db.mjs');
+    // previewStaleFirestoreData lists stale docs without invoking DELETE
+    const { previewStaleFirestoreData, pruneStaleFirestoreData } = await import('../lib/firebase-db.mjs');
     const histStore = new Map([
       ['auth_matrix_history/matrix-20261120000000', { fields: { kind: { stringValue: 'matrix' } } }],
       ['auth_matrix_history/matrix-20261123000000', { fields: { kind: { stringValue: 'matrix' } } }],
@@ -1080,6 +1097,7 @@ test('firebase-db: sanitize, Firestore typed fields round-trip, JWT auth, push &
     const authTmp = path.join(tmpRoot, 'auth-prune');
     fs.mkdirSync(path.join(authTmp, 'reports', 'matrix'), { recursive: true });
     fs.writeFileSync(path.join(authTmp, 'reports', 'matrix', 'matrix-20261123000000.json'), '{}');
+    let delCalls = 0;
     const mockPruneFetch = async (url, init = {}) => {
       const u = String(url);
       if (u.includes('accounts:signInWithPassword')) {
@@ -1092,13 +1110,20 @@ test('firebase-db: sanitize, Firestore typed fields round-trip, JWT auth, push &
       }
       if ((init.method || 'GET') === 'GET') return new Response(JSON.stringify({ documents: [] }), { status: 200 });
       if (init.method === 'DELETE') {
+        delCalls++;
         histStore.delete(docPart);
         return new Response('{}', { status: 200 });
       }
       return new Response('not found', { status: 404 });
     };
+    const prevRes = await previewStaleFirestoreData({ qaRoot: '', runDir: '', authRoot: authTmp, pacxRoot: '', webConfig: webCreds, fetchImpl: mockPruneFetch });
+    assert.equal(prevRes.total, 1);
+    assert.deepEqual(prevRes.byCollection.auth_matrix_history, ['matrix-20261120000000']);
+    assert.equal(delCalls, 0);
+    // pruneStaleFirestoreData deletes Firestore matrix history docs whose local files were pruned
     const prRes = await pruneStaleFirestoreData({ qaRoot: '', runDir: '', authRoot: authTmp, pacxRoot: '', webConfig: webCreds, fetchImpl: mockPruneFetch });
     assert.equal(prRes.deleted, 1);
+    assert.equal(delCalls, 1);
     assert.equal(histStore.has('auth_matrix_history/matrix-20261120000000'), false);
     assert.equal(histStore.has('auth_matrix_history/matrix-20261123000000'), true);
   } finally {

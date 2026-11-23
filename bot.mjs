@@ -29,7 +29,7 @@ import { readTaskQuality } from './lib/quality.mjs';
 import { readAccount, createAccount } from './lib/admin.mjs';
 import { loadRegistry } from './lib/projects.mjs';
 import { runBackup, backupDue, recordBackup, DEFAULT_BACKUP } from './lib/backup.mjs';
-import { readFirebaseDbStatus, checkFirestoreHealth, syncAllToFirestore, pullAllFromFirestore, pruneStaleFirestoreData, queueFirestoreSync, queueFirestoreDelete } from './lib/firebase-db.mjs';
+import { readFirebaseDbStatus, checkFirestoreHealth, syncAllToFirestore, pullAllFromFirestore, previewStaleFirestoreData, pruneStaleFirestoreData, queueFirestoreSync, queueFirestoreDelete } from './lib/firebase-db.mjs';
 import { evaluateAutoGate, DEFAULT_AUTO_GATE } from './lib/auto-gate.mjs';
 import { answerQuestion, pendingAnswers, markAnswersApplied, autoResolveQuestions, FILE_OK as Q_FILE_OK } from './lib/questions.mjs';
 import { loadPlaywright, findChromeCdpEndpoint, closeCachedCdp, getWindowsDesktopName } from './lib/pw/browser.mjs';
@@ -2312,6 +2312,7 @@ function dashboardAction(o = {}) {
       local.profile = pName;
       if (o.clearAssign) delete local.assign;
       writeJson(localFile, local);
+      queueFirestoreSync('qa_config', 'ai-local', local, { runDir: RUN, rootDir: HERE });
       try { ai = loadAi(HERE, argv); } catch {}
       log('ai', `dashboard: switched AI profile -> ${pName}`);
       return { message: `Đã chuyển AI Profile hoạt động sang "${pName}"${o.clearAssign ? ' (xoá override riêng)' : ''}.` };
@@ -2324,6 +2325,7 @@ function dashboardAction(o = {}) {
         if (k === 'all' || k === 'reset') delete local.assign;
         else if (local.assign) delete local.assign[k];
         writeJson(localFile, local);
+        queueFirestoreSync('qa_config', 'ai-local', local, { runDir: RUN, rootDir: HERE });
         try { ai = loadAi(HERE, argv); } catch {}
         log('ai', `dashboard: reset AI override (${k})`);
         return { message: `Đã khôi phục cấu hình AI mặc định theo Profile (${ai.profileName}).` };
@@ -2343,6 +2345,7 @@ function dashboardAction(o = {}) {
           }
         }
         writeJson(localFile, local);
+        queueFirestoreSync('qa_config', 'ai-local', local, { runDir: RUN, rootDir: HERE });
         try { ai = loadAi(HERE, argv); } catch {}
         log('ai', `dashboard: set AI all non-browser Gemini-capable (${gemCount}) = ${spec}; kept Chrome kinds on profile`);
         return { message: `Đã đặt ${gemCount} module/bước không cần Chrome sang "${spec}" (các bước trình duyệt Chrome giữ Claude theo profile "${ai.profileName}").` };
@@ -2351,6 +2354,7 @@ function dashboardAction(o = {}) {
         local.assign[targetKind] = parsedSpec;
       }
       writeJson(localFile, local);
+      queueFirestoreSync('qa_config', 'ai-local', local, { runDir: RUN, rootDir: HERE });
       try { ai = loadAi(HERE, argv); } catch {}
       log('ai', `dashboard: set AI ${k} = ${spec}`);
       return { message: `Đã chỉnh model AI cho "${k}" thành "${spec}".` };
@@ -2375,7 +2379,7 @@ function dashboardAction(o = {}) {
       .catch(() => {
         const authCli = path.join(cfg.authBot?.root || 'S:\\work-space\\pacx-auth-bot', cfg.authBot?.cli || 'dist/cli.js');
         if (fs.existsSync(authCli)) {
-          const cliArgs = mode === 'full' ? [authCli, 'matrix', '--site', 'all', '--parallel'] : [authCli, 'smoke', '--site', 'all', '--flows', 'login,cart', '--parallel'];
+          const cliArgs = mode === 'full' ? [authCli, 'matrix', '--site', 'all', '--parallel'] : [authCli, 'smoke', '--site', 'all', '--flows', 'login-all,cart', '--parallel'];
           const child = spawn(process.execPath, cliArgs, { cwd: path.dirname(path.dirname(authCli)), detached: true, stdio: 'ignore', windowsHide: true });
           entry.pid = child.pid;
           child.unref();
@@ -2446,27 +2450,162 @@ function dashboardAction(o = {}) {
     log('auth-bot', `dashboard: triggered ${o.action} (pid ${child.pid})`);
     return { message: o.action === 'accounts-check' ? 'Đang kiểm tra toàn bộ tài khoản Vault 4 site...' : 'Đang đối chiếu thẻ test chính thức Stripe & Xendit...' };
   }
+  if (o.action === 'cleanup-preview') {
+    return (async () => {
+      const authRoot = cfg.authBot?.root || 'S:\\work-space\\pacx-auth-bot';
+      const authCli = path.join(authRoot, cfg.authBot?.cli || 'dist/cli.js');
+      const authUrl = (cfg.authBot?.url || 'http://127.0.0.1:3888').replace(/\/+$/, '');
+      let preview = null;
+      let googleProvider = null;
+      try {
+        const r = await fetch(`${authUrl}/api/storage/cleanup-preview`, { signal: AbortSignal.timeout(8000) });
+        if (r.ok) preview = await r.json();
+      } catch { /* fallback to CLI when daemon offline */ }
+      try {
+        const gr = await fetch(`${authUrl}/api/google-provider`, { signal: AbortSignal.timeout(4000) });
+        if (gr.ok) googleProvider = await gr.json();
+      } catch { /* non-fatal */ }
+      if (!preview) {
+        if (!fs.existsSync(authCli)) throw new Error('Chưa build CLI của pacx-auth-bot');
+        const out = spawnSync(process.execPath, [authCli, 'cleanup', '--preview', '--json'], {
+          cwd: authRoot,
+          encoding: 'utf8',
+          windowsHide: true,
+          timeout: 15000,
+        });
+        if (out.status !== 0) throw new Error(out.stderr?.trim() || `cleanup --preview CLI exit ${out.status}`);
+        preview = JSON.parse(String(out.stdout || '{}').trim());
+      }
+      const staleFirestore = await previewStaleFirestoreData({ qaRoot: HERE, runDir: RUN, authRoot, pacxRoot: PACX }).catch(() => ({ skipped: true, total: 0, byCollection: {} }));
+      const candCount = preview?.candidates?.length || 0;
+      const staleCount = staleFirestore?.total || 0;
+      return {
+        preview,
+        googleProvider,
+        staleFirestore,
+        message: `Preview: ${candCount} tài khoản test có thể dọn (${preview?.keptProtected?.length || 0} tài khoản được bảo vệ) · ${staleCount} doc Firestore cũ.`,
+      };
+    })();
+  }
+  if (o.action === 'cleanup-keep') {
+    return (async () => {
+      const authRoot = cfg.authBot?.root || 'S:\\work-space\\pacx-auth-bot';
+      const authCli = path.join(authRoot, cfg.authBot?.cli || 'dist/cli.js');
+      const authUrl = (cfg.authBot?.url || 'http://127.0.0.1:3888').replace(/\/+$/, '');
+      const normList = (arr) => Array.isArray(arr) ? arr.map((s) => String(s || '').trim().toLowerCase()).filter(Boolean) : [];
+      const keepEmails = normList(o.keepEmails);
+      const releaseEmails = normList(o.releaseEmails);
+      if (!keepEmails.length && !releaseEmails.length) {
+        throw new Error('Cần truyền keepEmails hoặc releaseEmails.');
+      }
+      let preview = null;
+      let googleProvider = null;
+      try {
+        const r = await fetch(`${authUrl}/api/storage/kept-accounts`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ keepEmails, releaseEmails }),
+          signal: AbortSignal.timeout(8000),
+        });
+        if (r.ok) preview = await r.json();
+      } catch { /* fallback to CLI */ }
+      try {
+        const gr = await fetch(`${authUrl}/api/google-provider`, { signal: AbortSignal.timeout(4000) });
+        if (gr.ok) googleProvider = await gr.json();
+      } catch { /* non-fatal */ }
+      if (!preview) {
+        if (!fs.existsSync(authCli)) throw new Error('Chưa build CLI của pacx-auth-bot');
+        const cliArgs = [authCli, 'cleanup', '--json'];
+        if (keepEmails.length) cliArgs.push('--keep-emails', keepEmails.join(','));
+        if (releaseEmails.length) cliArgs.push('--unkeep-emails', releaseEmails.join(','));
+        const out = spawnSync(process.execPath, cliArgs, { cwd: authRoot, encoding: 'utf8', windowsHide: true, timeout: 15000 });
+        if (out.status !== 0) throw new Error(out.stderr?.trim() || `cleanup kept CLI exit ${out.status}`);
+        preview = JSON.parse(String(out.stdout || '{}').trim());
+      }
+      const staleFirestore = await previewStaleFirestoreData({ qaRoot: HERE, runDir: RUN, authRoot, pacxRoot: PACX }).catch(() => ({ skipped: true, total: 0, byCollection: {} }));
+      const msgText = keepEmails.length
+        ? `Đã đánh dấu Giữ lại dùng cho ${keepEmails.length} tài khoản (không tự xóa khi dọn dẹp).`
+        : `Đã bỏ giữ ${releaseEmails.length} tài khoản (có thể chọn xóa nếu không cần nữa).`;
+      return { preview, googleProvider, staleFirestore, message: msgText };
+    })();
+  }
+  if (o.action === 'storage-cleanup-confirm') {
+    return (async () => {
+      const authRoot = cfg.authBot?.root || 'S:\\work-space\\pacx-auth-bot';
+      const authCli = path.join(authRoot, cfg.authBot?.cli || 'dist/cli.js');
+      const authUrl = (cfg.authBot?.url || 'http://127.0.0.1:3888').replace(/\/+$/, '');
+      const selectedEmails = Array.isArray(o.selectedEmails)
+        ? o.selectedEmails.map((s) => String(s || '').trim().toLowerCase()).filter(Boolean)
+        : [];
+      const includeStaleFirestore = o.includeStaleFirestore !== false;
+      if (!selectedEmails.length && !includeStaleFirestore) {
+        throw new Error('Hãy tích chọn ít nhất 1 tài khoản test hoặc bật dọn Firestore cũ trước khi xác nhận.');
+      }
+
+      let res = null;
+      if (selectedEmails.length > 0) {
+        try {
+          const r = await fetch(`${authUrl}/api/storage/cleanup`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ manualAccountClean: true, selectedEmails }),
+            signal: AbortSignal.timeout(10000),
+          });
+          if (r.ok) res = await r.json();
+        } catch { /* fallback to CLI */ }
+        if (!res) {
+          if (!fs.existsSync(authCli)) throw new Error('Chưa build CLI của pacx-auth-bot');
+          const out = spawnSync(
+            process.execPath,
+            [authCli, 'cleanup', '--manual', '--emails', selectedEmails.join(','), '--json'],
+            { cwd: authRoot, encoding: 'utf8', windowsHide: true, timeout: 20000 }
+          );
+          if (out.status !== 0) throw new Error(out.stderr?.trim() || `cleanup --manual CLI exit ${out.status}`);
+          res = JSON.parse(String(out.stdout || '{}').trim());
+        }
+      }
+
+      const fbPrune = includeStaleFirestore
+        ? await pruneStaleFirestoreData({ qaRoot: HERE, runDir: RUN, authRoot, pacxRoot: PACX }).catch(() => ({ deleted: 0 }))
+        : { deleted: 0 };
+      const fbSync = await syncAllToFirestore({ qaRoot: HERE, runDir: RUN, authRoot, pacxRoot: PACX }).catch(() => ({ synced: 0, errors: [] }));
+      let bkp = null;
+      try {
+        bkp = runBackup(backupPaths(), backupOpts());
+        recordBackup(RUN, new Date(Date.now() + 7 * 3600e3).toISOString().slice(0, 10), bkp);
+      } catch { /* non-fatal backup */ }
+
+      log(
+        'auth-bot',
+        `dashboard: storage-cleanup-confirm emails=${selectedEmails.length} vault=${res?.prunedVaultAccounts || 0} fbPruned=${fbPrune?.deleted || 0} fbSynced=${fbSync?.synced || 0} git=${bkp?.commit || bkp?.push || 'skip'}`
+      );
+      return {
+        cleanup: res,
+        firestorePruned: fbPrune?.deleted || 0,
+        firestoreSynced: fbSync?.synced || 0,
+        backup: bkp ? { commit: bkp.commit || '', push: bkp.push } : null,
+        message: `Đã dọn ${selectedEmails.length} tài khoản test (vault=${res?.prunedVaultAccounts || 0}, MK=${res?.prunedCredentials || 0}, mail=${res?.prunedMailinatorRegistry || 0}) · đồng bộ 2FA DB (fa-job-2283d), QA Firestore (${fbPrune?.deleted || 0} doc xóa / ${fbSync?.synced || 0} sync) & pacx-bot-data (${bkp?.push || 'skip'}).`,
+      };
+    })();
+  }
   if (o.action === 'storage-cleanup') {
     return (async () => {
       const authRoot = cfg.authBot?.root || 'S:\\work-space\\pacx-auth-bot';
       const authCli = path.join(authRoot, cfg.authBot?.cli || 'dist/cli.js');
       const authUrl = (cfg.authBot?.url || 'http://127.0.0.1:3888').replace(/\/+$/, '');
-      const purgeAccounts = Boolean(o.purgeTestAccounts);
       let res = null;
       try {
         const r = await fetch(`${authUrl}/api/storage/cleanup`, {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ purgeTestAccounts: purgeAccounts }),
+          body: JSON.stringify({}),
           signal: AbortSignal.timeout(8000),
         });
         if (r.ok) res = await r.json();
       } catch { /* fallback to CLI when daemon is restarting or offline */ }
       if (!res) {
         if (!fs.existsSync(authCli)) throw new Error('Chưa build CLI của pacx-auth-bot');
-        const cliArgs = [authCli, 'cleanup', '--json'];
-        if (purgeAccounts) cliArgs.push('--purge-accounts');
-        const out = spawnSync(process.execPath, cliArgs, {
+        const out = spawnSync(process.execPath, [authCli, 'cleanup', '--json'], {
           cwd: authRoot,
           encoding: 'utf8',
           windowsHide: true,
@@ -2498,13 +2637,11 @@ function dashboardAction(o = {}) {
           } catch { /* ignore locked log files */ }
         }
       } catch { /* ignore */ }
-      const fbPrune = await pruneStaleFirestoreData({ qaRoot: HERE, runDir: RUN, authRoot, pacxRoot: PACX }).catch(() => ({ deleted: 0 }));
       const totalFreedMb = ((Number(res?.freedBytes || 0) + freedLogBytes) / (1024 * 1024)).toFixed(2);
-      log('auth-bot', `dashboard: storage-cleanup purgeAccounts=${purgeAccounts} deletedFiles=${res?.deletedFiles || 0} freedMb=${totalFreedMb} fbPruned=${fbPrune?.deleted || 0}`);
+      log('auth-bot', `dashboard: storage-cleanup deletedFiles=${res?.deletedFiles || 0} freedMb=${totalFreedMb}`);
       return {
-        message: `Đã dọn ${res?.deletedFiles || 0} file ảnh/báo cáo + ${res?.deletedTempEntries || 0} temp (${totalFreedMb} MB${trimmedLogs ? `, cắt ${trimmedLogs} file log` : ''}). Prune vault=${res?.prunedVaultAccounts || 0}, MK=${res?.prunedCredentials || 0}, mail=${res?.prunedMailinatorRegistry || 0} (loại trừ ${res?.excludedAccountsTotal ?? 0})${fbPrune?.deleted ? ` · Firestore dọn ${fbPrune.deleted} doc cũ` : ''}.`,
+        message: `Đã dọn ${res?.deletedFiles || 0} file ảnh/báo cáo + ${res?.deletedTempEntries || 0} temp (${totalFreedMb} MB${trimmedLogs ? `, cắt ${trimmedLogs} file log` : ''}). Account test được giữ nguyên (dùng "Xem DS & Dọn account test" để xem & xóa thủ công).`,
         cleanup: res,
-        firestorePruned: fbPrune?.deleted || 0,
       };
     })();
   }
@@ -2832,11 +2969,13 @@ function dashboardAction(o = {}) {
   if (o.action === 'save-smoke-baseline') {
     const authRoot = cfg.authBot?.root || 'S:\\work-space\\pacx-auth-bot';
     const rep = saveSmokeBaseline(authRoot, RUN, o.note || '');
+    queueFirestoreSync('qa_config', 'smoke-baseline', rep, { runDir: RUN, rootDir: HERE });
     log('smoke', `dashboard: saved smoke baseline (${rep.totalNonPass} known items)`);
     return { message: `Đã xác nhận ${rep.totalNonPass} ô chưa PASS làm Baseline Chuẩn (các lần chạy sau sẽ tách riêng lỗi mới phát sinh).` };
   }
   if (o.action === 'clear-smoke-baseline') {
     clearSmokeBaseline(RUN);
+    queueFirestoreDelete('qa_config', 'smoke-baseline', { runDir: RUN, rootDir: HERE });
     log('smoke', 'dashboard: cleared smoke baseline');
     return { message: 'Đã xóa Baseline Chuẩn đã lưu.' };
   }
@@ -2861,6 +3000,7 @@ function dashboardAction(o = {}) {
     liveCfg.pipelineMode = mode;
     writeJson(cfgPath, liveCfg);
     cfg.pipelineMode = mode;
+    queueFirestoreSync('qa_config', 'bot', liveCfg, { runDir: RUN, rootDir: HERE });
     log('pipeline', `dashboard: switched pipelineMode -> ${mode}`);
     return {
       pipelineMode: mode,
@@ -2940,7 +3080,7 @@ function dashboardAction(o = {}) {
       message: `Backup pacx-bot-data: ${r.copied} file${r.commit ? ` · commit ${r.commit}` : ' (không đổi)'} · push ${r.push}.`,
     };
   }
-  throw new Error('action phải là run, retest, approve, stop, abort, delete, delete-closed, delete-report, delete-task-spec, set-ai, test-ai, doc-scan, doc-toggle, doc-confirm, doc-stop, watch-auto-ai, scan-now, smoke-quick, smoke-full, auto-test, minor-issue-scan, auto-schedule, save-smoke-baseline, clear-smoke-baseline, accounts-check, gateway-intel, storage-cleanup, retry-blocked, qa-suite, db-sync, run-backup, answer hoặc apply-answers');
+  throw new Error('action phải là run, retest, approve, stop, abort, delete, delete-closed, delete-report, delete-task-spec, set-ai, test-ai, doc-scan, doc-toggle, doc-confirm, doc-stop, watch-auto-ai, scan-now, smoke-quick, smoke-full, auto-test, minor-issue-scan, auto-schedule, save-smoke-baseline, clear-smoke-baseline, accounts-check, gateway-intel, storage-cleanup, cleanup-preview, cleanup-keep, storage-cleanup-confirm, retry-blocked, qa-suite, db-sync, run-backup, answer hoặc apply-answers');
 }
 const dashCtx = () => {
   try { ai = loadAi(HERE, argv); } catch {}
@@ -3243,7 +3383,7 @@ if (cmd === 'run') {
       for (const e of r.errors) console.log(`  ! ${e}`);
       if (r.errors.length) process.exitCode = 1;
     } else if (sub === 'pull') {
-      const r = await pullAllFromFirestore({ runDir: RUN });
+      const r = await pullAllFromFirestore({ qaRoot: HERE, runDir: RUN });
       console.log(`Firebase DB pull (${r.projectId}): restored=${r.restored} documents from Firestore`);
     } else if (sub === 'prune') {
       const r = await pruneStaleFirestoreData({ qaRoot: HERE, runDir: RUN, pacxRoot: PACX });

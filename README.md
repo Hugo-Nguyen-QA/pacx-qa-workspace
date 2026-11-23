@@ -10,6 +10,7 @@ Hệ thống điều phối và thực thi tự động quy trình kiểm thử 
 
 **Tài liệu:**
 - [Vận hành hằng ngày](docs/VAN-HANH.md): bật/tắt, tự chạy khi đăng nhập, cảnh báo, công tắc auto-gate, thiếu VPN, lint và test.
+- [Chạy Hồi quy đầy đủ & Smoke test](docs/HOI-QUY-VA-SMOKE.md): hướng dẫn chạy ma trận 4 site x 16 luồng (`regression`) và Smoke 4 site (`smoke`), cách kiểm tra `accounts-check` và đọc kết quả.
 - [Thêm dự án và bot](docs/THEM-DU-AN.md): mục Cấu hình, tài khoản quản trị, chạy QA cho dự án khác (`--project`).
 - [Hosting và sao lưu](docs/HOSTING-VA-SAO-LUU.md): nghiên cứu nền tảng miễn phí, quyết định, sao lưu hằng đêm.
 - [Xử lý sự cố](docs/SU-CO.md).

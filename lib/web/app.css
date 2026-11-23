@@ -7,7 +7,7 @@
 }
 * { box-sizing: border-box; }
 html, body { margin: 0; }
-body { background: var(--px-bg); color: var(--px-ink); font: 400 var(--px-fs-md)/var(--px-lh) var(--px-font-sans); overflow-x: hidden; transition: background-color 1.2s var(--px-ease), color 1.2s var(--px-ease); -webkit-font-smoothing: antialiased; }
+body { background: var(--px-bg); color: var(--px-ink); font: 400 var(--px-fs-md)/var(--px-lh) var(--px-font-sans); overflow-x: hidden; transition: background-color 220ms var(--px-ease), color 220ms var(--px-ease); -webkit-font-smoothing: antialiased; }
 a { color: var(--px-accent); }
 h1, h2, h3 { margin: 0; font-weight: 650; letter-spacing: -.005em; }
 h2 { font-size: var(--px-fs-lg); }
@@ -159,8 +159,8 @@ a.hcard:hover { border-color: var(--px-line-strong); }
 
 /* review items */
 .review-list { display: grid; gap: var(--px-sp-3); }
-.ritem { display: grid; gap: 10px; padding: 14px 16px; border: 1px solid var(--px-line); border-left: 4px solid var(--px-waiting); border-radius: var(--px-r-md); background: var(--px-surface); box-shadow: var(--px-shadow-1); }
-.ritem.is-fail { border-left-color: var(--px-fail); } .ritem.is-blocked { border-left-color: var(--px-blocked); }
+.ritem { display: grid; gap: 10px; padding: 14px 16px; border: 1px solid color-mix(in srgb, var(--px-waiting) 42%, var(--px-line)); border-radius: var(--px-r-md); background: var(--px-surface); box-shadow: var(--px-shadow-1); }
+.ritem.is-fail { border-color: color-mix(in srgb, var(--px-fail) 45%, var(--px-line)); } .ritem.is-blocked { border-color: color-mix(in srgb, var(--px-blocked) 45%, var(--px-line)); }
 .ritem-h { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
 .ritem-h .tid { font-size: var(--px-fs-xl); font-weight: 700; }
 .ritem-h .what { font-weight: 600; font-size: var(--px-fs-lg); }
@@ -420,12 +420,12 @@ a.hcard:hover { border-color: var(--px-line-strong); }
 .lbl3d.is-wing i { display: inline-block; width: 8px; height: 8px; border-radius: 2px; margin-right: 6px; vertical-align: 0; }
 
 /* ---- Xác nhận Doc (#doc-plan, reuses .ritem & .cfgx-f tokens) ---- */
-.doc-item { border-left-color: var(--px-line-strong); background: var(--px-surface-2); transition: border-color var(--px-dur), background var(--px-dur), box-shadow var(--px-dur); }
-.doc-item.is-checked { border-left-color: var(--px-waiting); background: var(--px-surface); }
-.doc-item.is-running { border-left-color: var(--px-running); background: var(--px-surface); box-shadow: 0 0 0 1px color-mix(in srgb, var(--px-running) 28%, transparent), var(--px-shadow-1); }
-.doc-item.is-pass { border-left-color: var(--px-pass); background: var(--px-surface); }
-.doc-item.is-fail { border-left-color: var(--px-fail); background: var(--px-surface); }
-.doc-item.is-blocked { border-left-color: var(--px-blocked); background: var(--px-surface); }
+.doc-item { border-color: var(--px-line-strong); background: var(--px-surface-2); transition: border-color var(--px-dur), background var(--px-dur), box-shadow var(--px-dur); }
+.doc-item.is-checked { border-color: color-mix(in srgb, var(--px-waiting) 45%, var(--px-line)); background: var(--px-surface); }
+.doc-item.is-running { border-color: color-mix(in srgb, var(--px-running) 50%, var(--px-line)); background: var(--px-surface); box-shadow: 0 0 0 1px color-mix(in srgb, var(--px-running) 22%, transparent), var(--px-shadow-1); }
+.doc-item.is-pass { border-color: color-mix(in srgb, var(--px-pass) 42%, var(--px-line)); background: var(--px-surface); }
+.doc-item.is-fail { border-color: color-mix(in srgb, var(--px-fail) 45%, var(--px-line)); background: var(--px-surface); }
+.doc-item.is-blocked { border-color: color-mix(in srgb, var(--px-blocked) 45%, var(--px-line)); background: var(--px-surface); }
 .doc-item-h { display: flex; align-items: flex-start; gap: 12px; }
 .doc-chk { width: 18px; height: 18px; margin: 2px 0 0; accent-color: var(--px-accent); cursor: pointer; flex-shrink: 0; }
 .doc-item-main { flex: 1; min-width: 0; display: grid; gap: 5px; }

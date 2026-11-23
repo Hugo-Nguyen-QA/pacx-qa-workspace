@@ -337,8 +337,13 @@ test('doc-tools markdownToDocHtml & prepareDocPublishBundle render clean Google 
   assert.match(fs.readFileSync(bundle.htmlFile, 'utf8'), /Other devices signed out/);
 });
 
-test('morning-playwright parseCrawlTxt extracts PW-SPA Playwright crawl summary rows cleanly', async () => {
-  const morningUrl = pathToFileURL('S:\\JOB\\PACX\\PACX\\tools\\scheduled\\morning-playwright.mjs').href;
+test('morning-playwright parseCrawlTxt extracts PW-SPA Playwright crawl summary rows cleanly', async (t) => {
+  const morningPath = 'S:\\JOB\\PACX\\PACX\\tools\\scheduled\\morning-playwright.mjs';
+  if (!fs.existsSync(morningPath)) {
+    t.skip('Local S:\\JOB\\PACX\\PACX not available on CI runner');
+    return;
+  }
+  const morningUrl = pathToFileURL(morningPath).href;
   const { parseCrawlTxt } = await import(morningUrl);
   const sample = [
     'SITE CRAWL (Staging) generated 2026-11-16 08:30.',
