@@ -21,6 +21,7 @@ let p = ''; process.stdin.on('data', (d) => (p += d)); process.stdin.on('end', (
   if (/^cases-merge/.test(key) && process.env.FAKE_LANES === '1') w(path.join(td, 'lanes.json'), { storefront: [1, 2], admin: [3] });
   if (/^cases-merge/.test(key) && process.env.FAKE_LANES === 'api') w(path.join(td, 'lanes.json'), { storefront: [], admin: [3], api: [1, 2] });
   if (key === 'execute-api') w(path.join(td, 'fails-api.json'), { fails: [] });
+  if (key === 'spec-gen') w(path.join(td, 'spec-gen.note'), 'ok');
   if (reportDir && /review-(cases|results)/.test(key)) w(path.join(reportDir, key.includes('results') ? 'review-results.md' : 'review-cases.md'), verdict);
   if (reportDir && /audit$/.test(key)) w(path.join(reportDir, 'report.md'), '## Audit\nok\n## Release Gate\nPASS');
   if (/(^|-)execute$/.test(key)) w(path.join(td, 'fails.json'), { fails });

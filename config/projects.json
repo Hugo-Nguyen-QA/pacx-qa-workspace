@@ -50,7 +50,7 @@
       "label": "Auth & 2FA",
       "description": "",
       "adapter": "auth",
-      "dir": "S:\\pacx-auth-bot",
+      "dir": "S:\\work-space\\pacx-auth-bot",
       "port": 3888,
       "start": [
         "dist/server.js"
@@ -72,7 +72,7 @@
       "label": "Trello & Git",
       "description": "",
       "adapter": "trello",
-      "dir": "S:\\trello-claude-bot",
+      "dir": "S:\\work-space\\trello-claude-bot",
       "port": 3000,
       "start": [
         "src/server.js"
@@ -94,7 +94,7 @@
       "label": "CVE & EOL",
       "description": "",
       "adapter": "devwatch",
-      "dir": "S:\\dev-watch-bot",
+      "dir": "S:\\work-space\\dev-watch-bot",
       "port": null,
       "start": null,
       "buildScript": null,

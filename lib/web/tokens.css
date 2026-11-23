@@ -11,7 +11,7 @@
   color-scheme: light;
   --px-font-sans: "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, Roboto, "Helvetica Neue", Arial, sans-serif;
   --px-font-mono: "Cascadia Mono", Consolas, "SFMono-Regular", Menlo, monospace;
-  --px-fs-xs: 11px;
+  --px-fs-xs: 12px;
   --px-fs-sm: 12px;
   --px-fs-md: 13.5px;
   --px-fs-lg: 15px;
@@ -41,25 +41,25 @@
   --px-line-strong: #c9d1dc;
   --px-ink: #121826;
   --px-ink-2: #3f4857;
-  --px-ink-3: #687284;
-  --px-accent: #2563eb;
+  --px-ink-3: #596376;
+  --px-accent: #1d4fd8;
   --px-accent-ink: #ffffff;
   --px-accent-soft: #e3ebfd;
-  --px-focus: #2563eb;
+  --px-focus: #1d4fd8;
   --px-shadow-1: 0 1px 2px rgba(16, 24, 40, .06), 0 1px 3px rgba(16, 24, 40, .05);
   --px-shadow-2: 0 6px 18px rgba(16, 24, 40, .08), 0 2px 6px rgba(16, 24, 40, .05);
 
-  --px-pass: #15803d;
+  --px-pass: #166534;
   --px-pass-bg: #dcf5e4;
   --px-fail: #c0262d;
   --px-fail-bg: #fde4e4;
   --px-blocked: #c2410c;
   --px-blocked-bg: #ffeddc;
-  --px-waiting: #a16207;
+  --px-waiting: #854d0e;
   --px-waiting-bg: #fdf1cf;
   --px-running: #1d4ed8;
   --px-running-bg: #dde8fe;
-  --px-skipped: #64748b;
+  --px-skipped: #4f5b70;
   --px-skipped-bg: #eceff4;
 }
 :root[data-theme="dark"] {
@@ -147,7 +147,7 @@
 .px-shellbar__link svg { width: 14px; height: 14px; }
 
 /* day/night segmented control (built by daynight.js mountControl) */
-.px-theme { display: inline-flex; align-items: center; gap: 2px; padding: 2px; border: 1px solid var(--px-line); border-radius: var(--px-r-sm); background: var(--px-surface-2); }
+.px-theme { display: inline-flex; align-items: center; gap: 2px; padding: 4px; border: 1px solid var(--px-line); border-radius: var(--px-r-sm); background: var(--px-surface-2); }
 .px-theme button { display: inline-flex; align-items: center; gap: 5px; padding: 3px 8px; border: 0; border-radius: 4px; background: transparent; color: var(--px-ink-3); font: 600 var(--px-fs-xs)/1.4 var(--px-font-sans); cursor: pointer; }
 .px-theme button svg { width: 13px; height: 13px; }
 .px-theme button[aria-pressed="true"] { background: var(--px-surface); color: var(--px-ink); box-shadow: var(--px-shadow-1); }

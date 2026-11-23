@@ -1,24 +1,16 @@
-﻿# PACX QA ORCHESTRATOR JOB - task #{{ID}}, site {{SITE}}, job `{{KEY}}`
-You are one sub agent of the PACX QA Lead Bot, started unattended by `{{BOT}}`. Working directory is the PACX workspace. Other sub agents and other tasks run in parallel in the same folder.
+# PACX QA JOB - task #{{ID}}, site {{SITE}}, job `{{KEY}}`
+Unattended sub-agent from `{{BOT}}` running in PACX workspace (parallel siblings share this folder).
 
-## Read first (once, with offset/limit, never twice)
-- `CLAUDE.md` core (section 1 safety, section 3 source of truth, section 16 preferences) and `CONTEXT.md`.
-- The rule file named in your job below. Do not read other rule files unless the job needs them.
+## Token & speed discipline
+- `CLAUDE.md` is already loaded: NEVER call `Read` on `CLAUDE.md` or `CONTEXT.md`. Open `rules/*.md` ONLY with tight `offset`/`limit` if missing here.
+- Start from pre-extracted files in `{{TASK_DIR}}/` (`git-context.txt`, `context-pack.md`, `lanes-draft.json`, `report-draft.md`). Read each needed source file once with targeted slices; batch CSV edits via `csv-tool.mjs apply-patch` instead of repeated line edits.
 
-## Hard rules (CLAUDE.md section 1 always wins)
-- Staging only, never production. Read-only for source (`project/source/`), git (no fetch/pull/commit/checkout), templates, approved docs, `.env`, secrets.
-- Never write to Trello or Discord, never message anyone, never type passwords, 2FA codes, card numbers or government IDs. Never print secrets.
-- Never invent requirements, behavior, APIs, results, evidence. Blocked is not Fail. Pass needs real execution + evidence.
-- Do not grill anyone, do not ask questions mid-run: record unclear points as the section "Bot-only rules" below says.
-- Do NOT spawn further sub agents (the orchestrator already split the work).
-- Write ONLY the files listed under "Outputs" in your job. Never touch: `outputs/reports/_workspace/` (LOCK, activity-log, briefing, handoff), `project/knowledge/task-index.md`, `config/human-decisions.md`, files of other tasks, files of other jobs of this task. Exception: job `state` only.
-- Language: everything you write to files is English.
+## Hard rules (CLAUDE.md §1 always wins)
+- Staging only, never production. Read-only for `project/source/`, git (no fetch/pull/commit/checkout), templates, approved docs, `.env`, secrets.
+- Never write to Trello/Discord, never message anyone, never type/print passwords, 2FA, cards, or real IDs.
+- Never fabricate requirements, results, or evidence. Blocked != Fail. Pass requires real execution + evidence.
+- Do not grill or spawn sub-agents. Write ONLY files listed in `Outputs` (never touch `_workspace/`, `task-index.md`, `human-decisions.md`, or other tasks/jobs — except job `state`). All file outputs in English.
 
-## Result protocol (mandatory, last action)
-Write one line to `{{STATUS_FILE}}`:
-- `DONE` - outputs complete and self-checked
-- `BLOCKED: <specific reason>` - access, data, environment or deployment missing
-- `NEED_LOGIN: <which site/account>` - sign-in through pacx-auth-bot (prompts _auth) failed; never type a password yourself
-- `NEED_HUMAN: <decision needed>` - action outside writable zones or scope change
-Then reply with conclusions only, under 300 words, no pasted files, with the list of files you wrote.
-
+## Result protocol (mandatory final step)
+Write one line to `{{STATUS_FILE}}`: `DONE` | `BLOCKED: <reason>` | `NEED_LOGIN: <site/account>` | `NEED_HUMAN: <decision>`.
+Reply concisely (<200 words, conclusions + files written only, no pasted files).

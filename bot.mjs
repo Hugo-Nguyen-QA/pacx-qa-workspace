@@ -21,15 +21,73 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { loadAi, resolveChain, buildCommand, describe, binExists } from './lib/ai.mjs';
+import { loadAi, resolveChain, resolveEffort, resolveMaxBudgetUsd, buildCommand, describe, binExists, classifyCliStderrRetry } from './lib/ai.mjs';
+import { refreshDaemonProbes } from './lib/adapters.mjs';
 import { startDashboard, readCompanionDiskInfo } from './lib/dashboard.mjs';
 import { advise, logDecision, readTaskEvidence } from './lib/decide.mjs';
 import { readTaskQuality } from './lib/quality.mjs';
 import { readAccount, createAccount } from './lib/admin.mjs';
 import { loadRegistry } from './lib/projects.mjs';
 import { runBackup, backupDue, recordBackup, DEFAULT_BACKUP } from './lib/backup.mjs';
+import { readFirebaseDbStatus, checkFirestoreHealth, syncAllToFirestore, pullAllFromFirestore, queueFirestoreSync, queueFirestoreDelete } from './lib/firebase-db.mjs';
 import { evaluateAutoGate, DEFAULT_AUTO_GATE } from './lib/auto-gate.mjs';
-import { answerQuestion, pendingAnswers, markAnswersApplied, FILE_OK as Q_FILE_OK } from './lib/questions.mjs';
+import { answerQuestion, pendingAnswers, markAnswersApplied, autoResolveQuestions, FILE_OK as Q_FILE_OK } from './lib/questions.mjs';
+import { loadPlaywright, findChromeCdpEndpoint, closeCachedCdp, getWindowsDesktopName } from './lib/pw/browser.mjs';
+import { runPlaywrightScan } from './lib/pw/scan.mjs';
+import { runPlaywrightPlanIntake } from './lib/pw/plan-intake.mjs';
+import { runPlaywrightSheetWrite, runPlaywrightSheetFail, runPlaywrightSheetGap } from './lib/pw/sheet.mjs';
+import { runMinorIssueScanAndPublish, formatMinorIssueTabName } from './lib/pw/minor-issues.mjs';
+import { runPlaywrightDrivePublish, runPlaywrightClose } from './lib/pw/drive.mjs';
+import {
+  hasTaskPlaywrightSpec,
+  findScriptedTaskCaseNos,
+  runZeroTokenPreRunCheck,
+  runPlaywrightStorefrontLane,
+} from './lib/pw/execute-sf.mjs';
+import { preMergePartCsvs, autoFixCsvMechanical, lintTaskCases } from './lib/pw/cases-tools.mjs';
+import {
+  runPlaywrightDocPrep,
+  runPlaywrightRenderMermaid,
+  runPlaywrightDocPublish,
+  runPlaywrightDocVerify,
+  prepareDocPublishBundle,
+  docItemSlug,
+  readDocPartialState,
+  readDocDraftFollowups,
+} from './lib/pw/doc-tools.mjs';
+import { classifyCardPriority } from './lib/pw/trello.mjs';
+import { runFullDocScan } from './lib/pw/doc-scanner.mjs';
+import { runTaskSpecSuite, clearTaskSpecReport, deleteTaskSpec, isTaskId } from './lib/task-specs.mjs';
+import {
+  runUnitTestSuite,
+  runApiAutomationSuite,
+  runPerfLoadStressSuite,
+  runSecurityStaticAndHeadersSuite,
+  validateCloudflareSecurityOutputs,
+  setSuiteRunningState,
+  saveSmokeBaseline,
+  clearSmokeBaseline,
+  ensureMongoTestTunnel,
+  loadAutomationSchedule,
+  saveAutomationSchedule,
+  shouldRunScheduledAutomation,
+} from './lib/automation-suites.mjs';
+import {
+  findGapCaseNosFromCsv,
+  findRemainingCaseNosFromCsv,
+  runZeroTokenReviewResults,
+  runZeroTokenStateMerge,
+  runZeroTokenApiLaneParallel,
+  runZeroTokenAudit,
+  buildAuditDraft,
+  buildBugDraft,
+  buildRetestPreContext,
+} from './lib/pw/post-exec-tools.mjs';
+import {
+  hasAuthoredTaskSpec,
+  verifyTaskSpecCompiles,
+  writeTaskScaffoldFiles,
+} from './lib/pw/spec-scaffold.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const readJson = (p, d) => { try { return JSON.parse(fs.readFileSync(p, 'utf8')); } catch { return d; } };
@@ -62,8 +120,11 @@ for (const d of Object.values(DIRS)) fs.mkdirSync(d, { recursive: true });
 const argv = process.argv.slice(2);
 const [cmd, ...rest] = argv;
 const flag = (n) => { const i = rest.indexOf(`--${n}`); return i >= 0 ? rest[i + 1] : undefined; };
-const VALUE_FLAGS = new Set(['--site', '--from', '--profile', '--ai', '--project']);
+const VALUE_FLAGS = new Set(['--site', '--from', '--profile', '--ai', '--project', '--card-json', '--scope', '--target', '--mode', '--pipeline', '--url', '--concurrency', '--duration', '--tab', '--flows-mode']);
 const positional = rest.filter((a, i) => !a.startsWith('--') && !VALUE_FLAGS.has(rest[i - 1])).map((a) => a.replace(/^#/, ''));
+// Zero-token Playwright scripts replace Claude+Chrome for deterministic browser steps (disabled in fake-claude self-tests).
+const usePwScripts = (cfg.playwrightScripts?.enabled !== false) && !process.env.PACX_BOT_CLAUDE && process.env.PACX_PW_DISABLE !== '1' && !rest.includes('--no-pw');
+const isFastPipeline = () => usePwScripts && (flag('pipeline') || cfg.pipelineMode || 'fast') !== 'full';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const now = () => new Date().toISOString();
@@ -88,7 +149,7 @@ const KIND_META = {
   scan: { browser: true }, plan: { browser: true }, analyzeWorker: { out: true }, analyzeMerge: {}, casesWorker: { out: true },
   casesMerge: {}, reviewCases: { out: true }, sheet: { browser: true }, execute: { browser: true }, reviewResults: { out: true },
   bug: { out: true }, audit: { out: true }, retestPlan: {}, stateMerge: {},
-  executeSf: { playwright: true }, executeApi: {}, doc: { browser: true }, close: { browser: true },
+  executeSf: { playwright: true }, executeApi: {}, specGen: {}, doc: { browser: true }, docDraft: {}, docPublish: { browser: true }, securityAudit: {}, close: { browser: true },
 };
 const FINISHED = new Set(['WAITING_GATE5', 'DONE', 'CLOSED']);
 
@@ -98,7 +159,10 @@ function tryTake(file, staleMs) {
   try { fs.writeFileSync(file, JSON.stringify({ pid: process.pid, at: Date.now() }), { flag: 'wx' }); return true; }
   catch {
     const o = readJson(file, null);
-    if (!o || !pidAlive(o.pid) || Date.now() - o.at > staleMs) { try { fs.unlinkSync(file); } catch {} }
+    if (!o || !pidAlive(o.pid) || Date.now() - o.at > staleMs) {
+      try { fs.unlinkSync(file); } catch {}
+      try { fs.writeFileSync(file, JSON.stringify({ pid: process.pid, at: Date.now() }), { flag: 'wx' }); return true; } catch {}
+    }
     return false;
   }
 }
@@ -116,7 +180,10 @@ const release = (h) => { try { fs.unlinkSync(h.file); } catch {} };
 /* ---------- task state ---------- */
 const stateFile = (id) => path.join(DIRS.state, `${id}.json`);
 const loadTask = (id) => readJson(stateFile(id), { id, stage: 'new', jobs: {}, history: [] });
-const saveTask = (t) => writeJson(stateFile(t.id), t);
+const saveTask = (t) => {
+  writeJson(stateFile(t.id), t);
+  queueFirestoreSync('qa_tasks', String(t.id), t, { runDir: RUN, rootDir: HERE });
+};
 const taskDir = (id) => path.join(PACX, 'outputs', 'reports', id, 'orchestrator');
 const reportDir = (id) => path.join(PACX, 'outputs', 'reports', id);
 const gate = (id, n) => path.join(DIRS.gates, `${id}.${n}`);
@@ -133,12 +200,29 @@ function render(name, vars, extras = [], append = '') {
 
 /* ---------- AI job runner ---------- */
 const q = (x) => (/\s/.test(x) && !/^".*"$/.test(x) ? `"${x}"` : x);
-const killTree = (pid) => spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], { stdio: 'ignore' });
+const killTree = (pid) => spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true });
 const env4child = () => { const e = { ...process.env, PACX_BOT: '1' }; for (const v of ['DISCORD_WEBHOOK_URL', 'TRELLO_KEY', 'TRELLO_TOKEN', 'GH_TOKEN']) delete e[v]; return e; };
+
+function recordAiProbe(provider, patch) {
+  try {
+    const file = path.join(DIRS.state, 'ai-probe.json');
+    const cur = readJson(file, { providers: {} });
+    cur.providers ??= {};
+    cur.providers[provider] = { ...(cur.providers[provider] || {}), ...patch };
+    cur.updatedAt = now();
+    writeJson(file, cur);
+  } catch {}
+}
 
 async function runAttempt(job, agent, prompt, statusFile, timeoutMs) {
   const { id, key } = job;
-  const cmdSpec = buildCommand(agent, job, { prompt, sessionSettings: path.join(HERE, cfg.sessionSettings) });
+  const cmdSpec = buildCommand(agent, job, {
+    prompt,
+    sessionSettings: path.join(HERE, cfg.sessionSettings),
+    mcpEmptyConfig: path.join(HERE, 'config', 'mcp-empty.json'),
+    effort: resolveEffort(ai, job),
+    maxBudgetUsd: resolveMaxBudgetUsd(ai, job),
+  });
   const outDir = path.join(DIRS.logs, id); fs.mkdirSync(outDir, { recursive: true });
   const tag = `${key}.${agent.provider}`;
   const transcript = fs.createWriteStream(path.join(outDir, `${tag}.jsonl`));
@@ -152,7 +236,39 @@ async function runAttempt(job, agent, prompt, statusFile, timeoutMs) {
   t1.stage = key; saveTask(t1);
   log(id, `start ${key} ai=${agent.provider}:${agent.model} pid=${child.pid} slot=${job.slotLabel || '-'}`);
   let captured = '';
-  child.stdout.on('data', (d) => { if (cmdSpec.captureStdout) captured += d; });
+  let stdoutTail = '';
+  let quotaHits = 0;
+  let overloadHits = 0;
+  let quotaAborted = '';
+  let lastStderrHitAt = 0;
+  child.stdout.on('data', (d) => {
+    const chunk = String(d);
+    if (cmdSpec.captureStdout) captured += chunk;
+    stdoutTail = (stdoutTail + chunk).slice(-2048);
+  });
+  child.stderr.on('data', (d) => {
+    const chunk = String(d);
+    const hit = classifyCliStderrRetry(chunk);
+    if (!hit) return;
+    const nowMs = Date.now();
+    if (nowMs - lastStderrHitAt < 2000) return; // coalesce multi-chunk error frames from the same retry attempt
+    lastStderrHitAt = nowMs;
+    if (hit.kind === 'quota') {
+      quotaHits++;
+      if (quotaHits >= 2 && !quotaAborted) {
+        quotaAborted = hit.detail;
+        log(id, `${key}: aborting ${agent.provider}:${agent.model} after ${quotaHits} quota retries (${quotaAborted})`);
+        killTree(child.pid);
+      }
+    } else if (hit.kind === 'overload') {
+      overloadHits++;
+      if (overloadHits >= 4 && !quotaAborted) {
+        quotaAborted = hit.detail;
+        log(id, `${key}: aborting ${agent.provider}:${agent.model} after ${overloadHits} 503 retries`);
+        killTree(child.pid);
+      }
+    }
+  });
   child.stdout.pipe(transcript); child.stderr.pipe(errLog);
   child.stdin.end(cmdSpec.prompt);
   let timedOut = false;
@@ -161,23 +277,57 @@ async function runAttempt(job, agent, prompt, statusFile, timeoutMs) {
   const code = await new Promise((r) => child.on('close', r));
   clearTimeout(timer); clearInterval(watch); transcript.end(); errLog.end();
 
+  if (quotaAborted) {
+    const msg = `${quotaAborted} — đổi model khác hoặc giảm kích thước context`;
+    recordAiProbe(agent.provider, { ok: false, exit: code ?? 1, model: agent.model, error: msg.slice(0, 240), at: now() });
+    return `BLOCKED: ${agent.provider} ${msg}`;
+  }
+
   if (cmdSpec.captureStdout && code === 0 && !timedOut && !fs.existsSync(stopFlag(id)) && captured.trim()) {
     const body = captured.trim();
     if (/^BLOCKED:/.test(body)) fs.writeFileSync(statusFile, body.split(/\r?\n/)[0] + '\n');
     else { fs.mkdirSync(path.dirname(job.out), { recursive: true }); fs.writeFileSync(job.out, body + '\n'); fs.writeFileSync(statusFile, 'DONE\n'); }
   }
-  if (fs.existsSync(statusFile)) return fs.readFileSync(statusFile, 'utf8').trim().split(/\r?\n/)[0];
+  if (fs.existsSync(statusFile)) {
+    const stText = fs.readFileSync(statusFile, 'utf8').trim().split(/\r?\n/)[0];
+    if (stText === 'DONE') recordAiProbe(agent.provider, { ok: true, model: agent.model, error: null, at: now() });
+    return stText;
+  }
   if (timedOut) return `FAILED: timeout ${job.timeoutMin} min`;
   if (fs.existsSync(stopFlag(id))) return 'STOPPED';
+  let errHint = '';
   if (code !== 0) {
-    let errHint = '';
-    try { errHint = fs.readFileSync(path.join(outDir, `${tag}.err.txt`), 'utf8').trim().split(/\r?\n/).slice(-3).join(' | '); } catch {}
-    if (errHint) log(id, `${key}: ${agent.provider} exit ${code} stderr: ${errHint.slice(0, 240)}`);
+    const rawErr = (() => { try { return fs.readFileSync(path.join(outDir, `${tag}.err.txt`), 'utf8').trim().split(/\r?\n/).slice(-3).join(' | '); } catch { return ''; } })();
+    errHint = agent.provider === 'claude'
+      ? extractClaudeFailureDetail(path.join(outDir, `${tag}.jsonl`), rawErr, stdoutTail)
+      : (rawErr || stdoutTail.trim().split(/\r?\n/).slice(-3).join(' | '));
+    if (errHint) log(id, `${key}: ${agent.provider}:${agent.model} exit ${code}: ${errHint.slice(0, 240)}`);
+    recordAiProbe(agent.provider, { ok: false, exit: code, model: agent.model, error: (errHint || `exit ${code}`).slice(0, 240), at: now() });
+    if (/rate_limit|hit your .*limit/i.test(errHint || '')) {
+      return `BLOCKED: ${agent.provider} rate limit (${errHint.replace(/^rate_limit:\s*/i, '').slice(0, 160)})`;
+    }
   }
   return code !== 0 ? `FAILED: ${agent.provider} exit ${code}` : 'FAILED: no status file written';
 }
 
 /** Adds the cost/tokens of the last claude attempt (stream-json "result" line) to the task state. Gemini reports none. */
+
+function extractClaudeFailureDetail(transcriptPath, errText, stdoutTail) {
+  try {
+    const lines = fs.readFileSync(transcriptPath, 'utf8').trim().split(/\r?\n/).reverse();
+    for (const ln of lines) {
+      try {
+        const o = JSON.parse(ln);
+        if (o?.type === 'result' && typeof o.result === 'string' && o.result.trim()) return o.result.trim();
+        if (o?.error === 'rate_limit' && Array.isArray(o.message?.content)) {
+          const txt = o.message.content.map((c) => c?.text || '').join(' ').trim();
+          if (txt) return `rate_limit: ${txt}`;
+        }
+      } catch {}
+    }
+  } catch {}
+  return errText || stdoutTail.trim().split(/\r?\n/).slice(-3).join(' | ');
+}
 function recordCost(id, key, agent) {
   if (agent.provider !== 'claude') return;
   try {
@@ -196,9 +346,9 @@ function recordCost(id, key, agent) {
   } catch {}
 }
 
-function finishJob(id, key, status) {
+function finishJob(id, key, status, extra = null) {
   const t2 = loadTask(id);
-  t2.jobs[key] = { ...t2.jobs[key], status: status.startsWith('DONE') ? 'DONE' : status, endedAt: now() };
+  t2.jobs[key] = { ...t2.jobs[key], status: status.startsWith('DONE') ? 'DONE' : status, ...(extra || {}), endedAt: now() };
   saveTask(t2);
   log(id, `end ${key} -> ${status}`);
   return { status: status.startsWith('DONE') ? 'DONE' : status };
@@ -224,11 +374,12 @@ async function runJob(job) {
   const pw = job.playwright ? await acquire('playwright', cfg.playwrightLane?.slots || 1, timeoutMs + 600e3) : null;
   job.slotLabel = [`session-${sess.index}`, browser && `browser-${browser.index}`, pw && `playwright-${pw.index}`].filter(Boolean).join(',');
   try {
-    const authCliPath = path.join(cfg.authBot?.root || 'S:\\pacx-auth-bot', cfg.authBot?.cli || 'dist/cli.js');
+    const authCliPath = path.join(cfg.authBot?.root || 'S:\\work-space\\pacx-auth-bot', cfg.authBot?.cli || 'dist/cli.js');
     const prompt = render(job.template, { AUTHBOT_CLI: authCliPath, ...job.vars, ID: id, KEY: key, STATUS_FILE: statusFile, TASK_DIR: taskDir(id), SITE: job.site, BOT: HERE }, job.extras, job.append);
     const chain = resolveChain(ai, job, (m) => log(id, m));
     let status = 'FAILED: no agent';
     let authRecovered = false;
+    const failedAgents = [];
     for (const agent of chain) {
       // one retry of the same agent for transient failures (CLI crash, no status file); never for timeouts
       for (let attempt = 1; attempt <= 2; attempt++) {
@@ -256,9 +407,10 @@ async function runJob(job) {
         await sleep(30e3);
       }
       if (!status.startsWith('FAILED')) break;
+      if (agent !== chain.at(-1)) failedAgents.push(`${agent.provider}:${agent.model} (${status})`);
       log(id, `${key}: ${agent.provider}:${agent.model} -> ${status}${agent !== chain.at(-1) ? ', trying next agent' : ''}`);
     }
-    return finishJob(id, key, status);
+    return finishJob(id, key, status, failedAgents.length ? { fallbackFrom: failedAgents.join('; ') } : null);
   } finally { if (pw) release(pw); if (browser) release(browser); release(sess); }
 }
 
@@ -300,6 +452,45 @@ const runAuthSmoke = (id, site, key) => {
     ['smoke', '--site', siteArg, '--flows', cfg.authBot?.smokeFlows || 'login', '--task', id, '--json'],
     { outFile: path.join(reportDir(id), 'auth-smoke.json'), timeoutMin: cfg.timeoutMinutes.authSmoke * (targetSites.length > 1 ? 2 : 1) });
 };
+
+/**
+ * Zero-token Playwright job runner: acquires slots, updates state/<ID>.json (0 USD, 0 AI tokens),
+ * runs `fn({ statusFile, sdir })`, and records DONE / BLOCKED / NEED_HUMAN cleanly.
+ */
+async function runZeroTokenJob(id, key, fn, { statusDir, browser = false, playwright = false, timeoutMin = 20, label = 'playwright (0 tokens)' } = {}) {
+  const sdir = statusDir || taskDir(id);
+  const statusFile = path.join(sdir, `${key}.status`);
+  if (fs.existsSync(statusFile) && fs.readFileSync(statusFile, 'utf8').trim() === 'DONE') { log(id, `skip ${key} (already DONE)`); return { status: 'DONE' }; }
+  if (fs.existsSync(stopFlag(id))) return { status: 'STOPPED' };
+  fs.mkdirSync(sdir, { recursive: true });
+
+  const timeoutMs = timeoutMin * 60e3;
+  const t0 = loadTask(id); t0.jobs[key] = { status: 'QUEUED', queuedAt: now() }; saveTask(t0);
+  const sess = await acquire('session', cfg.maxParallelSessions, timeoutMs + 600e3);
+  const br = browser ? await acquire('browser', cfg.browserSlots, timeoutMs + 600e3) : null;
+  const pw = playwright ? await acquire('playwright', cfg.playwrightLane?.slots || 1, timeoutMs + 600e3) : null;
+  const slotLabel = [`session-${sess.index}`, br && `browser-${br.index}`, pw && `playwright-${pw.index}`].filter(Boolean).join(',');
+  try {
+    try { fs.unlinkSync(statusFile); } catch {}
+    const t1 = loadTask(id);
+    t1.jobs[key] = { status: 'RUNNING', startedAt: now(), ai: label, pid: process.pid, botPid: process.pid, slot: slotLabel };
+    t1.stage = key; saveTask(t1);
+    log(id, `start ${key} ai=${label} slot=${slotLabel}`);
+    const res = await fn({ statusFile, sdir });
+    const status = fs.existsSync(statusFile)
+      ? fs.readFileSync(statusFile, 'utf8').trim().split(/\r?\n/)[0]
+      : (res?.status || 'FAILED: no status file written');
+    return { ...res, ...finishJob(id, key, status) };
+  } catch (err) {
+    const status = `FAILED: ${String(err?.message || err).split(/\r?\n/)[0].slice(0, 220)}`;
+    fs.writeFileSync(statusFile, status + '\n');
+    return finishJob(id, key, status);
+  } finally {
+    if (pw) release(pw);
+    if (br) release(br);
+    release(sess);
+  }
+}
 
 const STAGING_PROBE_URLS = {
   SG: 'https://www.sg.net/pacx/',
@@ -378,13 +569,28 @@ async function delegateAuthBotRecovery(job, statusLine) {
  * auth / payment, where that failure is what it tests: then the FAIL is only logged and the execute job reports it. Cached per site for 15 minutes across all bot processes — and auto-cleared
  * immediately if a fast HTTPS probe confirms VPN has just come back online.
  */
+function authBotDataUpdatedAfter(ts) {
+  const root = cfg.authBot?.root;
+  if (!root || !ts) return false;
+  for (const name of ['test-accounts.json', 'accounts.json', 'account-credentials.json']) {
+    try {
+      const mtime = fs.statSync(path.join(root, 'data', name)).mtimeMs;
+      if (mtime > ts) return true;
+    } catch {}
+  }
+  return false;
+}
+
 async function preflight(id, site) {
   const targetSites = String(site || cfg.defaultSite).split(/[\s,]+/).filter(Boolean);
   for (const s of targetSites) {
     const cache = path.join(DIRS.state, 'cache', `preflight-${s}.json`);
     const c = readJson(cache, null);
     if (c && Date.now() - c.at < 15 * 60e3) {
-      if (c.overall === 'BLOCKED') {
+      if ((c.overall === 'BLOCKED' || c.loginFail) && authBotDataUpdatedAfter(c.at)) {
+        log(id, `preflight ${s}: auth-bot data updated -> clearing stale preflight cache`);
+        clearPreflightCache(s);
+      } else if (c.overall === 'BLOCKED') {
         const upNow = await probeStagingReachable(s);
         if (upNow) {
           log(id, `preflight ${s}: VPN/staging reachable now -> clearing stale BLOCKED cache`);
@@ -441,7 +647,7 @@ async function withPacxLock(id, note, fn) {
 /* ---------- building blocks ---------- */
 const T = cfg.timeoutMinutes;
 const J = (id, site, key, template, kind, extra = {}) => ({
-  id, site, key, template, kind, timeoutMin: T[kind] ?? 30, browser: Boolean(KIND_META[kind]?.browser), playwright: Boolean(KIND_META[kind]?.playwright), vars: {}, ...extra,
+  id, site, key, template, kind, fastMode: isFastPipeline(), timeoutMin: T[kind] ?? 30, browser: Boolean(KIND_META[kind]?.browser), playwright: Boolean(KIND_META[kind]?.playwright), vars: {}, ...extra,
 });
 const allDone = (rs) => rs.every((r) => r.status === 'DONE');
 const firstBad = (rs) => rs.find((r) => r.status !== 'DONE')?.status;
@@ -455,25 +661,117 @@ const verdictOf = (file) => { try { return /^\s*VERDICT:\s*PASS\b/i.test(fs.read
 const planOf = (id) => readJson(path.join(taskDir(id), 'plan.json'), null);
 const isDone = (id, key) => { try { return fs.readFileSync(path.join(taskDir(id), `${key}.status`), 'utf8').trim() === 'DONE'; } catch { return false; } };
 
+/** Zero-token Playwright Sheet helper with automatic Chrome AI fallback (parity with doc-pw-publish). */
+const sheetAiFallbackEnabled = () => cfg.playwrightScripts?.allowSheetAiFallback !== false;
+
+function combineGoogleFallbackFailure(id, key, pwReason, aiRes) {
+  if (aiRes.status === 'DONE') return aiRes;
+  const authGap = /sign-in|view-only|chỉ xem|đăng nhập/i.test(pwReason || '');
+  const msg = authGap
+    ? `NEED_LOGIN: Google chưa đăng nhập ở Chrome PACX-QA (:9222) và Chrome AI fallback (${aiRes.status}) — bấm "Mở Chrome PACX-QA (:9222)" đăng nhập Google rồi Chạy lại (0 token)`
+    : aiRes.status;
+  if (authGap) {
+    const sf = path.join(taskDir(id), `${key}.status`);
+    try { fs.writeFileSync(sf, msg + '\n'); } catch {}
+    return finishJob(id, key, msg);
+  }
+  return aiRes;
+}
+
+async function runSheetStepWithFallback(id, site, { key, template, vars = {}, pwFn, timeoutMin = T.sheet || 30, throwOnFail = true }) {
+  if (!usePwScripts) {
+    const r = await runJob(J(id, site, key, template, 'sheet', { vars }));
+    if (throwOnFail) need(r);
+    return r;
+  }
+  const pwRes = await runZeroTokenJob(id, key, ({ statusFile }) =>
+    pwFn(statusFile, sheetAiFallbackEnabled()),
+  { browser: true, timeoutMin });
+  if (pwRes.fallbackAi) {
+    log(id, `${key}: Playwright 0-token unavailable (${pwRes.reason || 'Google login/edit access missing'}) -> falling back to Chrome AI`);
+    let aiRes = await runJob(J(id, site, key, template, 'sheet', { vars }));
+    aiRes = combineGoogleFallbackFailure(id, key, pwRes.reason, aiRes);
+    if (throwOnFail) need(aiRes);
+    return aiRes;
+  }
+  if (throwOnFail) need(pwRes);
+  return pwRes;
+}
+
+/** Zero-token Playwright Drive/Sheet publish with automatic Chrome AI fallback when Playwright lacks Google edit access. */
+async function runDrivePublishWithFallback({
+  id, site, td, pubJobKey = 'execute-publish',
+  sfCases = [], apiCases = [], adminCases = [],
+  sfSummaryFile = 'execution-playwright.md', adminSummaryFile = 'execution-admin.md',
+  reportMdName = 'execution.md', defaultNote = 'Playwright lane', adminNote = 'Chrome / Admin lane', vars = {},
+}) {
+  const pwPub = await runZeroTokenJob(id, pubJobKey, ({ statusFile }) =>
+    runPlaywrightDrivePublish({
+      id, pacxRoot: PACX, taskDir: td, reportDir: reportDir(id), runDir: RUN,
+      sfCases, apiCases, adminCases, sfSummaryFile, adminSummaryFile, reportMdName, defaultNote, adminNote,
+      statusFile, authBotRoot: cfg.authBot?.root, allowAiFallback: sheetAiFallbackEnabled(),
+    }), { browser: true, timeoutMin: T.execute || 30 });
+  if (pwPub.fallbackAi) {
+    log(id, `${pubJobKey}: Playwright 0-token unavailable (${pwPub.reason || 'Google login/edit access missing'}) -> falling back to Chrome AI`);
+    const extraNotes = [
+      apiCases.length ? `Also publish API cases ${apiCases.join(', ')} from \`outputs/reports/{{ID}}/execution-api.md\` and \`{{TASK_DIR}}\\fails-api.json\`: upload each \`outputs/evidence/{{ID}}/<No> (<n>) api.json\` to Drive \`#{{ID}}\` as the Proof, Browser/Device \`API (pacx-auth-bot cli api)\`, Note starts \`API lane\`. Merge fails-api into fails.json.` : '',
+      adminCases.length ? `Also publish Admin/Chrome cases ${adminCases.join(', ')} from \`outputs/reports/{{ID}}/${adminSummaryFile}\` and \`{{TASK_DIR}}\\fails-admin.json\`: upload captures to Drive \`#{{ID}}\`, create Proof links, update Sheet rows.` : '',
+    ].filter(Boolean).join('\n');
+    let aiRes = await runJob(J(id, site, pubJobKey, 'execute-publish', 'execute', {
+      vars: { SF_CASES: sfCases.join(', ') || '-', API_CASES: apiCases.join(', ') || '-', ...vars },
+      append: extraNotes ? `## API / Admin lane publish notes (takes precedence where it applies)\n${extraNotes}\nWhen there is no Storefront case, skip every Storefront step.` : undefined,
+    }));
+    aiRes = combineGoogleFallbackFailure(id, pubJobKey, pwPub.reason, aiRes);
+    need(aiRes);
+    return;
+  }
+  need(pwPub);
+}
+
 /** Independent case review with one fix round by the writer (pipeline-rules section 10); a second FAIL halts. */
 async function reviewCases(id, site) {
   const out = path.join(reportDir(id), 'review-cases.md');
+  const td = taskDir(id);
+  const csvPath = path.join(PACX, 'project', 'test-cases', `${id}.csv`);
+  const prepFix = !isDone(id, 'review-cases') && !hasGate(id, 'review.accepted') && fs.existsSync(csvPath)
+    ? autoFixCsvMechanical({ pacxRoot: PACX, id, taskDir: td, reportDir: reportDir(id) })
+    : null;
+  if (prepFix?.fixed) log(id, `0-token csv-lint pre-review: ${prepFix.totalRows} rows, ${prepFix.errors.length} err, ${prepFix.warnings.length} warn`);
   need(await runJob(J(id, site, 'review-cases', 'review-cases', 'reviewCases', { out })));
   if (verdictOf(out) === 'PASS' || hasGate(id, 'review.accepted')) return;
   fs.copyFileSync(out, path.join(reportDir(id), 'review-cases-1.md'));
   log(id, 'review-cases FAIL -> one fix round');
   need(await runJob(J(id, site, 'cases-merge-fix', 'cases-merge', 'casesMerge', {
     vars: { PART_KEYS: cfg.casePartitions.map((p) => p.key).join(', ') },
-    append: `## Fix round (takes precedence)\nThe independent review failed. Apply every item of \`## Fix list\` in \`outputs/reports/${id}/review-cases-1.md\` to \`project/test-cases/${id}.csv\` and \`outputs/reports/${id}/plan.md\` (and update \`{{TASK_DIR}}/lanes.json\` if case numbers changed). Change nothing the list does not name. Read the CSV back after writing.`,
+    append: `## Fix round (takes precedence)\nThe independent review failed. Apply ONLY the items in \`## Fix list\` of \`outputs/reports/${id}/review-cases-1.md\` to \`project/test-cases/${id}.csv\`, \`outputs/reports/${id}/plan.md\`, and \`{{TASK_DIR}}/lanes.json\`.\nIMPORTANT (token economy): Do NOT edit CSV rows one-by-one with 50 Edit calls. Write ONE compact JSON patch file \`{{TASK_DIR}}/fix-patch.json\` (\`{"remove":[no],"update":{"59":{"expected":"...","note":"..."}},"add":[{"processName":"Backend Function","description":"Validate ...","scenario":"...","expected":"The API should return ...","severity":"High","browser":"API (pacx-auth-bot)","note":"...","lane":"api"}]}\`) and run \`node S:/work-space/pacx-qa-workspace/tools/csv-tool.mjs apply-patch ${id} "{{TASK_DIR}}/fix-patch.json"\` — it updates CSV, re-sorts Backend before Frontend, renumbers 1..N, syncs lanes.json, and runs lint in ONE call.`,
   })));
+  const postFix = fs.existsSync(csvPath) ? autoFixCsvMechanical({ pacxRoot: PACX, id, taskDir: td, reportDir: reportDir(id) }) : null;
+  if (postFix?.fixed) log(id, `0-token csv-lint post-fix: ${postFix.totalRows} rows, ${postFix.errors.length} err`);
   need(await runJob(J(id, site, 'review-cases-2', 'review-cases', 'reviewCases', { out })));
   if (verdictOf(out) !== 'PASS') throw new Halt('REVIEW_FAILED', `Case review failed twice: outputs/reports/${id}/review-cases.md. Fix or accept: node bot.mjs approve ${id} review`);
+}
+
+/** Runs state-merge deterministically (0 tokens) when usePwScripts is enabled, else via AI job. */
+async function runStateMergeStage(id, site, { key, statusDir, isCloseOut = false, append } = {}) {
+  const lockNote = isCloseOut ? 'close-out' : 'state-merge';
+  return need(await withPacxLock(id, lockNote, () => (
+    usePwScripts
+      ? runZeroTokenJob(id, key, ({ statusFile }) =>
+          runZeroTokenStateMerge({ id, site, pacxRoot: PACX, taskDir: taskDir(id), reportDir: reportDir(id), statusFile, isCloseOut }),
+          { statusDir, label: 'node (0 tokens)', timeoutMin: T.stateMerge || 20 })
+      : runJob(J(id, site, key, 'state-merge', 'stateMerge', { statusDir, append }))
+  )));
 }
 
 /** Results review (+ auth/payment smoke when the task touches it), in parallel. */
 async function reviewResults(id, site, prefix) {
   const out = path.join(reportDir(id), 'review-results.md');
-  const jobs = [runJob(J(id, site, `${prefix}review-results`, 'review-results', 'reviewResults', { out }))];
+  const reviewJob = usePwScripts
+    ? runZeroTokenJob(id, `${prefix}review-results`, ({ statusFile }) =>
+        runZeroTokenReviewResults({ id, pacxRoot: PACX, taskDir: taskDir(id), reportDir: reportDir(id), statusFile, roundPrefix: prefix }),
+        { label: 'node (0 tokens)', timeoutMin: T.reviewResults || 20 })
+    : runJob(J(id, site, `${prefix}review-results`, 'review-results', 'reviewResults', { out }));
+  const jobs = [reviewJob];
   if (planOf(id)?.touchesAuthPayment) jobs.push(runAuthSmoke(id, site, `${prefix}auth-smoke`));
   const [rr] = await Promise.all(jobs);
   need(rr);
@@ -485,19 +783,49 @@ async function bugsAuditState(id, site, prefix) {
   const td = taskDir(id);
   const today = saigon().slice(0, 10).replace(/-/g, '');
   const fails = readJson(path.join(td, 'fails.json'), { fails: [] }).fails.slice(0, cfg.maxWorkersPerTask - 1);
-  const jobs = fails.map((f) => runJob(J(id, site, `${prefix}bug-${f.no}`, 'bug', 'bug', {
-    out: path.join(PACX, 'outputs', 'bugs', id, `BUG_${today}_case${f.no}.md`),
-    vars: { CASE_NO: String(f.no), TODAY: today },
-  })));
-  jobs.push(runJob(J(id, site, `${prefix}audit`, 'audit', 'audit', { out: path.join(reportDir(id), 'report.md') })));
+  if (usePwScripts) {
+    buildAuditDraft({ id, pacxRoot: PACX, taskDir: td, reportDir: reportDir(id) });
+    for (const f of fails) buildBugDraft({ id, caseNo: f.no, today, site, pacxRoot: PACX, taskDir: td });
+  }
+  const bugJobs = isFastPipeline()
+    ? []
+    : fails.map((f) => runJob(J(id, site, `${prefix}bug-${f.no}`, 'bug', 'bug', {
+        out: path.join(PACX, 'outputs', 'bugs', id, `BUG_${today}_case${f.no}.md`),
+        vars: { CASE_NO: String(f.no), TODAY: today },
+        append: usePwScripts ? `## 0-token pre-drafted skeleton\n\`outputs/bugs/${id}/BUG_${today}_case${f.no}.md\` already has CSV Steps/Expected/Actual/Evidence prefilled. Update ONLY Suspected Area & Regression Risk concisely.` : undefined,
+      })));
+  const jobs = [...bugJobs];
+  const auditJob = isFastPipeline() && usePwScripts && fails.length === 0
+    ? runZeroTokenJob(id, `${prefix}audit`, ({ statusFile }) =>
+        runZeroTokenAudit({ id, pacxRoot: PACX, taskDir: td, reportDir: reportDir(id), statusFile }),
+      { label: 'node (0 tokens)', timeoutMin: 5 })
+    : runJob(J(id, site, `${prefix}audit`, 'audit', 'audit', {
+        out: path.join(reportDir(id), 'report.md'),
+        append: usePwScripts ? `## 0-token pre-built summary\nRead \`outputs/reports/${id}/report-draft.md\` first (CSV counts, defects, verdicts, auth-smoke, Depth, Questions already compiled at 0 AI tokens) and refine directly into \`outputs/reports/${id}/report.md\`.` : undefined,
+      }));
+  jobs.push(auditJob);
   // Hugo 2026-11-15: failed cases also go to their own tab at the end of the TEST CASE Sheet (same template as #ID).
   // Not a blocker: a Sheet that cannot be reached must not hold the bug drafts and the audit.
   const allFails = readJson(path.join(td, 'fails.json'), { fails: [] }).fails;
-  const sheetFail = allFails.length ? runJob(J(id, site, `${prefix}sheet-fail`, 'sheet-fail', 'sheet', { vars: failTabVars(id, prefix, allFails) })) : null;
+  const fVars = failTabVars(id, prefix, allFails);
+  const sheetFail = allFails.length
+    ? runSheetStepWithFallback(id, site, {
+        key: `${prefix}sheet-fail`,
+        template: 'sheet-fail',
+        vars: fVars,
+        timeoutMin: T.sheet || 20,
+        throwOnFail: false,
+        pwFn: (statusFile, allowAiFallback) => runPlaywrightSheetFail({
+          id, pacxRoot: PACX, taskDir: td, reportDir: reportDir(id), runDir: RUN,
+          tabName: fVars.TAB_NAME, roundLabel: fVars.ROUND_LABEL, failCases: allFails, todayDm: fVars.TODAY_DM,
+          statusFile, authBotRoot: cfg.authBot?.root, allowAiFallback,
+        }),
+      })
+    : null;
   const rs = await Promise.all(jobs);
   if (sheetFail) { const r = await sheetFail; if (r.status !== 'DONE') log(id, `failure tab not written (${r.status}); the bug drafts and the audit go on`); }
   if (!allDone(rs)) throw new Halt('FAILED', firstBad(rs));
-  need(await withPacxLock(id, 'state-merge', () => runJob(J(id, site, `${prefix}state`, 'state-merge', 'stateMerge'))));
+  await runStateMergeStage(id, site, { key: `${prefix}state` });
 }
 
 /** Tab name and variables of the failure tab: "#353 - Lỗi R0" (first run), "R1".. (retest rounds), "G1".. (gap rounds). */
@@ -516,6 +844,26 @@ function endState(id) {
     : new Halt('WAITING_GATE5', `Release Gate proposal in outputs/reports/${id}/report.md - Hugo decides (Gate 5)`);
 }
 
+async function preRunCheckNote(id, site) {
+  if (!usePwScripts) return undefined;
+  try {
+    const chk = await runZeroTokenPreRunCheck({ id, site, pacxRoot: PACX, reportDir: reportDir(id) });
+    log(id, `0-token pre-run check: staging=${chk.stagingUp ? 'UP' : 'DOWN'}, head=${chk.headSha || '-'}`);
+    return `## 0-token Pre-Run Check (already verified)\nRead \`outputs/reports/${id}/pre-run-check.md\` (Staging reachable=${chk.stagingUp}, HEAD=${chk.headSha || '-'}). Skip manual Step 1 browser/git verification unless staging is down.`;
+  } catch (e) {
+    log(id, `pre-run check warning: ${e.message}`);
+    return undefined;
+  }
+}
+
+/** Ensures a signed-in persistent Playwright profile exists (Storefront + Portal) when Chrome CDP is not open. */
+async function ensurePlaywrightAuthProfile(id, targetSite, profileDir) {
+  if (await findChromeCdpEndpoint(PACX)) return;
+  if (profileDir && fs.existsSync(profileDir)) return;
+  const s = String(targetSite || cfg.defaultSite || 'SG').split(/[\s,]+/).filter(Boolean)[0] || 'SG';
+  await runCliJob(id, `signin-${s}`, ['signin', '--site', s, '--role', 'all', '--profile', profileDir, '--json'], { timeoutMin: T.signin || 5, playwright: true });
+}
+
 /**
  * Execution with hybrid lanes (pipeline-rules 0b): cases marked Storefront in lanes.json run in the Playwright lane
  * (own persistent profile signed in by pacx-auth-bot) AT THE SAME TIME as the Chrome lane runs the Admin cases;
@@ -526,22 +874,57 @@ async function executeStage(id, site) {
   const td = taskDir(id);
   const lanes = readJson(path.join(td, 'lanes.json'), null);
   const L = cfg.playwrightLane || {};
-  const sf = L.enabled && Array.isArray(lanes?.storefront) ? lanes.storefront : [];
+  const lanesSf = L.enabled && Array.isArray(lanes?.storefront) ? lanes.storefront.map(Number).filter(Boolean) : [];
   // API lane (Hugo 2026-11-14): cases checked by request/response alone run through `cli api` with the test account's session token
-  const api = cfg.apiLane?.enabled !== false && Array.isArray(lanes?.api) ? lanes.api : [];
-  const split = sf.length > 0 || api.length > 0;
+  const api = cfg.apiLane?.enabled !== false && Array.isArray(lanes?.api) ? lanes.api.map(Number).filter(Boolean) : [];
+  const apiSet = new Set(api);
+  const scriptedCases = usePwScripts && L.enabled !== false && hasTaskPlaywrightSpec(PACX, id)
+    ? findScriptedTaskCaseNos(PACX, id)
+    : [];
+  const sf = [...new Set([...lanesSf, ...scriptedCases.filter((n) => !apiSet.has(n))])].sort((a, b) => a - b);
+  const sfSet = new Set(sf);
+  let admin = Array.isArray(lanes?.admin)
+    ? lanes.admin.map(Number).filter((n) => n && !sfSet.has(n) && !apiSet.has(n))
+    : [];
+  if (!Array.isArray(lanes?.admin)) {
+    const csvFile = path.join(PACX, 'project', 'test-cases', `${id}.csv`);
+    if (fs.existsSync(csvFile)) {
+      admin = findRemainingCaseNosFromCsv(fs.readFileSync(csvFile, 'utf8'), [...sfSet, ...apiSet]);
+    }
+  }
+  const split = sf.length > 0 || api.length > 0 || (usePwScripts && admin.length > 0);
   const finished = split ? isDone(id, 'execute-publish') : isDone(id, 'execute');
-  if (!finished) await preflight(id, site);
-  if (!split) { need(await runJob(J(id, site, 'execute', 'execute', 'execute', { extras: ['_auth'] }))); return; }
-
-  const admin = Array.isArray(lanes.admin) ? lanes.admin : [];
+  const needsBrowserPreflight = !finished && (sf.length > 0 || admin.length > 0 || !split);
+  let preAppend;
+  if (!finished) {
+    const [note] = await Promise.all([
+      preRunCheckNote(id, site),
+      needsBrowserPreflight ? preflight(id, site) : Promise.resolve(),
+    ]);
+    preAppend = note;
+  }
+  if (!split) { need(await runJob(J(id, site, 'execute', 'execute', 'execute', { extras: ['_auth'], append: preAppend }))); return; }
   const targetSites = String(site || cfg.defaultSite).split(/[\s,]+/).filter(Boolean);
   const primarySite = targetSites[0] || 'SG';
   const profile = path.resolve(RUN, L.profileRoot || 'state/pw-profiles', primarySite);
   const vars = { SF_CASES: sf.join(', ') || '-', API_CASES: api.join(', ') || '-', PW_PROFILE: profile, AUTHBOT_CLI: path.join(cfg.authBot.root, cfg.authBot.cli), SITES: targetSites.join(', ') };
-  log(id, `lanes: Storefront [${sf.join(',') || '-'}] in Playwright, API [${api.join(',') || '-'}] via cli api, Admin [${admin.join(',') || '-'}] in Chrome, in parallel (sites: ${targetSites.join(', ')})`);
+  log(id, `lanes: Storefront/PW [${sf.join(',') || '-'}] in Playwright, API [${api.join(',') || '-'}] via cli api, Admin/AI [${admin.join(',') || '-'}] in Chrome, in parallel (sites: ${targetSites.join(', ')})`);
+
   const sfLane = sf.length
     ? (async () => {
+        if (usePwScripts && hasTaskPlaywrightSpec(PACX, id)) {
+          await ensurePlaywrightAuthProfile(id, primarySite, profile);
+          return runZeroTokenJob(id, 'execute-sf', ({ statusFile }) =>
+            runPlaywrightStorefrontLane({
+              id, site, pacxRoot: PACX, taskDir: td, reportDir: reportDir(id), sfCases: sf, pwProfile: profile, statusFile,
+            }), { playwright: true, timeoutMin: T.executeSf || 90 });
+        }
+        if (usePwScripts && cfg.playwrightScripts?.allowExecuteSfAiFallback === false) {
+          const sfStatus = path.join(td, 'execute-sf.status');
+          const msg = `BLOCKED: no Playwright spec for #${id} in tools/pipeline/qa-repo/tests/tasks/${id}/`;
+          fs.writeFileSync(sfStatus, msg + '\n');
+          return finishJob(id, 'execute-sf', msg);
+        }
         for (const s of targetSites) {
           const p = path.resolve(RUN, L.profileRoot || 'state/pw-profiles', s);
           await runCliJob(id, `signin-${s}`, ['signin', '--site', s, '--profile', p, '--json'], { timeoutMin: T.signin || 5, playwright: true });
@@ -549,20 +932,49 @@ async function executeStage(id, site) {
         return runJob(J(id, site, 'execute-sf', 'execute-sf', 'executeSf', { vars }));
       })()
     : Promise.resolve({ status: 'DONE' });
-  const apiLane = api.length ? runJob(J(id, site, 'execute-api', 'execute-api', 'executeApi', { vars })) : Promise.resolve({ status: 'DONE' });
+  const apiLane = api.length
+    ? (async () => {
+        if (usePwScripts) {
+          const hasSpecs = fs.existsSync(path.join(td, 'api-specs.json'))
+            || api.some((n) => fs.existsSync(path.join(td, `api-${n}.json`)));
+          if (hasSpecs) {
+            let avail = true;
+            const r = await runZeroTokenJob(id, 'execute-api', async ({ statusFile }) => {
+              const out = await runZeroTokenApiLaneParallel({
+                id, site, pacxRoot: PACX, authBotRoot: cfg.authBot?.root, taskDir: td, reportDir: reportDir(id), apiCases: api, statusFile,
+                concurrency: cfg.apiLane?.concurrency || 4,
+              });
+              avail = out.available !== false;
+              return avail ? out : { status: 'SKIPPED: no runnable api-specs' };
+            }, { label: 'node (0 tokens)', timeoutMin: T.executeApi || 30 });
+            if (avail) return r;
+          }
+        }
+        return runJob(J(id, site, 'execute-api', 'execute-api', 'executeApi', { vars }));
+      })()
+    : Promise.resolve({ status: 'DONE' });
   const elsewhere = [...sf, ...api];
   const chromeLane = admin.length
     ? runJob(J(id, site, 'execute', 'execute', 'execute', {
         extras: ['_auth'],
-        append: `## Lane split (takes precedence)\nRun ONLY the Admin-lane cases ${admin.join(', ')}. Cases ${elsewhere.join(', ')} run in the Playwright / API lanes at the same time: do not run them and do not touch their Sheet rows (the publish job does).`,
+        append: [
+          preAppend,
+          `## Lane split (takes precedence)\nRun ONLY cases ${admin.join(', ')}.${elsewhere.length ? ` Cases ${elsewhere.join(', ')} run in the Playwright / API lanes in parallel.` : ''}${usePwScripts ? ` Do NOT open Google Drive or Google Sheet (execute-publish uploads all evidence and writes the Sheet at 0 tokens afterward). Save local screenshots to \`outputs/evidence/${id}/<No> (<n>).png\`, write \`outputs/reports/${id}/execution-admin.md\` table (\`| No | Result | Actual Result | Evidence | Note |\`), and write \`{{TASK_DIR}}/fails-admin.json\`.` : ' Do not touch Playwright/API cases Sheet rows (publish job handles them).'}`,
+        ].filter(Boolean).join('\n\n'),
       }))
     : Promise.resolve({ status: 'DONE' });
   const [sfRes, apiRes, chromeRes] = await Promise.all([sfLane, apiLane, chromeLane]);
   need(chromeRes); need(sfRes); need(apiRes);
-  need(await runJob(J(id, site, 'execute-publish', 'execute-publish', 'execute', {
-    vars,
-    append: api.length ? `## API lane (takes precedence where it applies)\nAlso publish API cases ${api.join(', ')} from \`outputs/reports/{{ID}}/execution-api.md\` and \`{{TASK_DIR}}\\fails-api.json\`: upload each \`outputs/evidence/{{ID}}/<No> (<n>) api.json\` to Drive \`#{{ID}}\` as the Proof, Browser/Device \`API (pacx-auth-bot cli api)\`, Note starts \`API lane\`. Merge fails-api into fails.json. When there is no Storefront case, skip every Storefront step.` : undefined,
-  })));
+  if (usePwScripts) {
+    await runDrivePublishWithFallback({
+      id, site, td, pubJobKey: 'execute-publish', sfCases: sf, apiCases: api, adminCases: admin, vars,
+    });
+  } else {
+    need(await runJob(J(id, site, 'execute-publish', 'execute-publish', 'execute', {
+      vars,
+      append: api.length ? `## API lane (takes precedence where it applies)\nAlso publish API cases ${api.length ? api.join(', ') : '-'} from \`outputs/reports/{{ID}}/execution-api.md\` and \`{{TASK_DIR}}\\fails-api.json\`: upload each \`outputs/evidence/{{ID}}/<No> (<n>) api.json\` to Drive \`#{{ID}}\` as the Proof, Browser/Device \`API (pacx-auth-bot cli api)\`, Note starts \`API lane\`. Merge fails-api into fails.json. When there is no Storefront case, skip every Storefront step.` : undefined,
+    })));
+  }
 }
 
 /* ---------- main pipeline (playbook 11) ---------- */
@@ -573,32 +985,146 @@ async function pipeline(id, site, fromStage) {
   const run = (n) => order.indexOf(n) >= start;
   const td = taskDir(id);
 
-  if (run('plan')) need(await runJob(J(id, site, 'plan', 'plan', 'plan')));
+  const fastMode = isFastPipeline();
+  if (run('plan') && !isDone(id, 'plan')) {
+    if (usePwScripts) {
+      const intake = await runZeroTokenJob(id, 'plan-intake', ({ statusFile }) =>
+        runPlaywrightPlanIntake({
+          id, pacxRoot: PACX, taskDir: td, reportDir: reportDir(id), runDir: RUN, statusFile,
+          authBotRoot: cfg.authBot?.root,
+        }), { browser: true, timeoutMin: 5 });
+      if (intake.status !== 'DONE') need(intake);
+      if (fastMode) {
+        if (!isDone(id, 'analyze-merge')) {
+          need(await runJob(J(id, site, 'analyze-merge', 'analyze-fast', 'analyzeMerge', {
+            vars: { MODULE_KEYS: 'fast-single-pass' },
+          })));
+          autoResolveTaskQuestions(id, { reason: 'analyze' });
+        }
+        try { fs.writeFileSync(path.join(td, 'plan.status'), 'DONE\n'); } catch {}
+      } else {
+        need(await runJob(J(id, site, 'plan', 'plan', 'plan', {
+          browser: false,
+          extras: [],
+          append: `## Playwright intake & 0-token context pack (takes precedence over Chrome/git discovery)\nPlaywright already verified Gate 1 and pre-extracted \`outputs/reports/${id}/card.md\`, \`{{TASK_DIR}}/git-context.txt\` (HEAD SHA, commitCount, log, diffs), and \`{{TASK_DIR}}/context-pack.md\` (matched source paths + task-index/regression hits). Read those files directly; do NOT open Chrome/Trello and do NOT repeat full-repo greps. Keep \`plan.modules\` cohesive (2-3 modules, max ${cfg.maxAnalyzeModules || 3}).`,
+        })));
+      }
+    } else {
+      need(await runJob(J(id, site, 'plan', 'plan', 'plan')));
+    }
+  }
   const plan = planOf(id);
   if (!plan?.modules?.length) throw new Halt('FAILED', `plan.json missing or empty in ${td}`);
-  const modules = plan.modules.filter((m) => /^[a-z0-9-]+$/.test(m.key)).slice(0, cfg.maxWorkersPerTask);
+  const modules = plan.modules.filter((m) => /^[a-z0-9-]+$/.test(m.key)).slice(0, cfg.maxAnalyzeModules || cfg.maxWorkersPerTask || 3);
 
-  if (run('analyze')) {
+  if (run('analyze') && !(fastMode && isDone(id, 'analyze-merge'))) {
     const rs = await Promise.all(modules.map((m) => runJob(J(id, site, `analyze-${m.key}`, 'analyze-worker', 'analyzeWorker',
       { out: path.join(reportDir(id), 'parts', `analyze-${m.key}.md`), vars: { MODULE_KEY: m.key, MODULE_JSON: JSON.stringify(m) } }))));
     if (!allDone(rs)) throw new Halt(rs.some((r) => r.status.startsWith('BLOCKED')) ? 'BLOCKED' : 'FAILED', firstBad(rs));
     need(await runJob(J(id, site, 'analyze-merge', 'analyze-merge', 'analyzeMerge', { vars: { MODULE_KEYS: modules.map((m) => m.key).join(', ') } })));
+    autoResolveTaskQuestions(id, { reason: 'analyze' });
   }
 
   if (run('cases')) {
-    const rs = await Promise.all(cfg.casePartitions.map((p) => runJob(J(id, site, `cases-${p.key}`, 'cases-worker', 'casesWorker',
-      { out: path.join(PACX, 'project', 'test-cases', '_parts', `${id}-${p.key}.csv`), vars: { PART_KEY: p.key, PART_TITLE: p.title } }))));
-    if (!allDone(rs)) throw new Halt('FAILED', firstBad(rs));
-    need(await runJob(J(id, site, 'cases-merge', 'cases-merge', 'casesMerge', { vars: { PART_KEYS: cfg.casePartitions.map((p) => p.key).join(', ') } })));
+    const csvPath = path.join(PACX, 'project', 'test-cases', `${id}.csv`);
+    if (fastMode) {
+      if (!isDone(id, 'cases-merge') || !fs.existsSync(csvPath)) {
+        need(await runJob(J(id, site, 'cases-merge', 'cases-fast', 'casesMerge', {
+          vars: { PART_KEYS: 'fast' },
+        })));
+      }
+      autoResolveTaskQuestions(id, { reason: 'cases' });
+      const lint = fs.existsSync(csvPath) ? autoFixCsvMechanical({ pacxRoot: PACX, id, taskDir: td, reportDir: reportDir(id) }) : { ok: false, errors: ['CSV missing'] };
+      if (!lint.ok && !isDone(id, 'cases-merge-fix')) {
+        log(id, `fast csv-lint failed (${lint.errors.length} err) -> running 1 repair round`);
+        need(await runJob(J(id, site, 'cases-merge-fix', 'cases-merge', 'casesMerge', {
+          vars: { PART_KEYS: 'fast' },
+          append: `## Fast lint repair (takes precedence)\nFix the errors in \`{{TASK_DIR}}/csv-lint.md\` using \`node S:/work-space/pacx-qa-workspace/tools/csv-tool.mjs apply-patch ${id} "{{TASK_DIR}}/fix-patch.json"\` and verify \`lint ${id}\` passes.`,
+        })));
+      }
+      const postLint = fs.existsSync(csvPath) ? lintTaskCases({ pacxRoot: PACX, id, taskDir: td, reportDir: reportDir(id) }) : { ok: false, totalRows: 0, errors: ['CSV missing'], warnings: [] };
+      const revFile = path.join(reportDir(id), 'review-cases.md');
+      if (!isDone(id, 'review-cases') && !fs.existsSync(revFile)) {
+        fs.writeFileSync(revFile, [
+          postLint.ok ? 'VERDICT: PASS' : 'VERDICT: FAIL',
+          '',
+          `# Fast Deterministic Review (#${id})`,
+          `Mode: fast pipeline · 0-token CSV & Lane Lint`,
+          `- Total rows: ${postLint.totalRows}`,
+          `- Lint errors: ${postLint.errors.length}`,
+          `- Lint warnings: ${postLint.warnings.length}`,
+          ...(postLint.errors.length ? ['', '## Fix list', ...postLint.errors] : []),
+          '',
+        ].join('\n'));
+      }
+      if (postLint.ok) {
+        try { fs.writeFileSync(path.join(td, 'review-cases.status'), 'DONE\n'); } catch {}
+      }
+      if (usePwScripts && !isDone(id, 'sheet')) {
+        const sc = writeTaskScaffoldFiles({ id, pacxRoot: PACX, taskDir: td, site });
+        if (!sc.skipped) log(id, `0-token scaffold: runnableApi=${sc.totalRunnableApiCount}, draftApi=${sc.draftApiCount}, specDraft=${path.basename(sc.draftSpecFile)}`);
+      }
+    } else {
+      const rs = await Promise.all(cfg.casePartitions.map((p) => runJob(J(id, site, `cases-${p.key}`, 'cases-worker', 'casesWorker',
+        { out: path.join(PACX, 'project', 'test-cases', '_parts', `${id}-${p.key}.csv`), vars: { PART_KEY: p.key, PART_TITLE: p.title } }))));
+      if (!allDone(rs)) throw new Halt('FAILED', firstBad(rs));
+      const needPreMerge = !isDone(id, 'cases-merge') || !fs.existsSync(csvPath);
+      const pre = needPreMerge ? preMergePartCsvs({ pacxRoot: PACX, id, taskDir: td, partKeys: cfg.casePartitions.map((p) => p.key) }) : { merged: false };
+      if (pre.merged) log(id, `0-token csv pre-merge: ${pre.totalRows} unique rows (api=${pre.lanesDraft.api.length}, sf=${pre.lanesDraft.storefront.length}, admin=${pre.lanesDraft.admin.length}, reuse=${pre.reuse.length})`);
+      need(await runJob(J(id, site, 'cases-merge', 'cases-merge', 'casesMerge', {
+        vars: { PART_KEYS: cfg.casePartitions.map((p) => p.key).join(', ') },
+        append: pre.merged
+          ? `## 0-token pre-merge completed (read first)\nNode already merged _parts CSVs, sorted Backend Function first, deduplicated, and renumbered 1..${pre.totalRows} into \`project/test-cases/${id}.csv\`, and generated \`{{TASK_DIR}}/reuse-candidates.md\` and \`{{TASK_DIR}}/lanes-draft.json\`. Inspect those files instead of scanning all CSVs with Grep. If you add/update/remove cases for AC/Depth gaps, use \`node S:/work-space/pacx-qa-workspace/tools/csv-tool.mjs apply-patch ${id} "{{TASK_DIR}}/merge-patch.json"\` and verify with \`node S:/work-space/pacx-qa-workspace/tools/csv-tool.mjs lint ${id}\`.`
+          : undefined,
+      })));
+      autoResolveTaskQuestions(id, { reason: 'cases' });
+      if (usePwScripts && !isDone(id, 'sheet')) {
+        const sc = writeTaskScaffoldFiles({ id, pacxRoot: PACX, taskDir: td, site });
+        if (!sc.skipped) log(id, `0-token scaffold: runnableApi=${sc.totalRunnableApiCount}, draftApi=${sc.draftApiCount}, specDraft=${path.basename(sc.draftSpecFile)}`);
+      }
+    }
   }
 
-  if (run('review-cases')) await reviewCases(id, site);
-  if (run('sheet')) need(await runJob(J(id, site, 'sheet', 'sheet', 'sheet')));
+  if (run('review-cases') && !(fastMode && isDone(id, 'review-cases'))) await reviewCases(id, site);
+  if (run('sheet')) {
+    await runSheetStepWithFallback(id, site, {
+      key: 'sheet',
+      template: 'sheet',
+      timeoutMin: T.sheet || 30,
+      pwFn: (statusFile, allowAiFallback) => runPlaywrightSheetWrite({
+        id, pacxRoot: PACX, reportDir: reportDir(id), runDir: RUN, statusFile,
+        authBotRoot: cfg.authBot?.root, allowAiFallback,
+      }),
+    });
+  }
 
   if (run('gate2') && !hasGate(id, 'gate2.approved') && !(await autoApproveGate(id, site, 'gate2')))
     throw new Halt('WAITING_GATE2', `Review tab #${id} (independent review: outputs/reports/${id}/review-cases.md), then: node bot.mjs approve ${id} gate2`);
 
-  if (run('execute')) await executeStage(id, site);
+  if (run('execute')) {
+    const lanesNow = readJson(path.join(td, 'lanes.json'), null);
+    const hasSfCases = Array.isArray(lanesNow?.storefront) && lanesNow.storefront.length > 0;
+    const shouldSpecGen = usePwScripts && cfg.playwrightScripts?.autoGenerateSpec !== false
+      && hasSfCases && (!fastMode || cfg.playwrightScripts?.autoGenerateSpecInFast === true)
+      && !hasAuthoredTaskSpec(PACX, id);
+    if (shouldSpecGen) {
+      const uiContractFile = path.join(td, 'ui-contract.md');
+      if (!fs.existsSync(uiContractFile)) writeTaskScaffoldFiles({ id, pacxRoot: PACX, taskDir: td, site });
+      const specPath = path.join(PACX, 'tools', 'pipeline', 'qa-repo', 'tests', 'tasks', id, `${id}.spec.ts`);
+      const hadSpecBefore = fs.existsSync(specPath);
+      const sg = await runJob(J(id, site, 'spec-gen', 'spec-gen', 'specGen', { browser: false }));
+      if (sg.status === 'DONE' && fs.existsSync(specPath)) {
+        const tscRes = verifyTaskSpecCompiles(PACX);
+        if (!tscRes.ok) {
+          log(id, `spec-gen compile error (falling back safely to Chrome AI): ${tscRes.output.split(/\r?\n/)[0]}`);
+          if (!hadSpecBefore) try { fs.unlinkSync(specPath); } catch {}
+        } else {
+          log(id, `spec-gen ready: tests/tasks/${id}/${id}.spec.ts (tsc verified)`);
+        }
+      }
+    }
+    await executeStage(id, site);
+  }
   if (run('review-results')) await reviewResults(id, site, '');
   if (run('bugs-audit')) await bugsAuditState(id, site, '');
   throw endState(id);
@@ -654,6 +1180,63 @@ async function answersPipeline(id, site) {
   await retestPipeline(id, site, cases);
 }
 
+/** Runs scripted Playwright cases first (0 AI tokens) and only sends unscripted cases to Claude Chrome, then publishes to Drive + Sheet. */
+async function runScriptedCaseSplitAndPublish({
+  id, site, td, label, pwJobKey, pubJobKey, aiJobKey, targetCases, vars,
+  summaryMdName, reportMdName, defaultNote, baseAiAppend = '',
+}) {
+  const finished = isDone(id, aiJobKey) || isDone(id, pubJobKey);
+  const preAppend = !finished ? await preRunCheckNote(id, site) : undefined;
+  if (!isDone(id, aiJobKey) && !isDone(id, pwJobKey)) await preflight(id, site);
+
+  const scriptedSet = usePwScripts && hasTaskPlaywrightSpec(PACX, id) ? new Set(findScriptedTaskCaseNos(PACX, id)) : new Set();
+  const pwCases = targetCases.filter((n) => scriptedSet.has(n));
+  const aiCases = targetCases.filter((n) => !scriptedSet.has(n));
+  const primarySite = String(site || cfg.defaultSite).split(/[\s,]+/).filter(Boolean)[0] || 'SG';
+  const pwProfile = path.resolve(RUN, cfg.playwrightLane?.profileRoot || 'state/pw-profiles', primarySite);
+
+  if (pwCases.length || (usePwScripts && aiCases.length)) {
+    const adminSummaryFile = `execution-admin-${reportMdName}`;
+    log(id, `${label}: Playwright 0-token [${pwCases.join(',') || '-'}]${aiCases.length ? ` + AI [${aiCases.join(',')}]` : ' (0 AI execute)'}`);
+    const pwJob = pwCases.length
+      ? (async () => {
+          await ensurePlaywrightAuthProfile(id, primarySite, pwProfile);
+          return runZeroTokenJob(id, pwJobKey, ({ statusFile }) =>
+            runPlaywrightStorefrontLane({
+              id, site, pacxRoot: PACX, taskDir: td, reportDir: reportDir(id),
+              sfCases: pwCases, targetCases: pwCases, retest: true, pwProfile, outputMdName: summaryMdName, statusFile,
+            }), { playwright: true, timeoutMin: T.executeSf || 90 });
+        })()
+      : Promise.resolve({ status: 'DONE' });
+    const aiJob = aiCases.length
+      ? runJob(J(id, site, aiJobKey, 'retest-execute', 'execute', {
+          vars: { ...vars, RETEST_CASES: aiCases.join(', ') },
+          extras: ['_auth'],
+          append: [
+            preAppend,
+            baseAiAppend,
+            [
+              pwCases.length ? `## Playwright split (takes precedence)\nPlaywright already runs cases ${pwCases.join(', ')} into \`outputs/reports/${id}/${summaryMdName}\`. Run ONLY the remaining cases ${aiCases.join(', ')}.` : `## Publish split (takes precedence)\nRun ONLY cases ${aiCases.join(', ')}.`,
+              usePwScripts ? `${pubJobKey} handles Drive uploads & Google Sheet row updates at 0 AI tokens: skip Drive/Sheet in Chrome, save local evidence PNGs, write \`outputs/reports/${id}/${adminSummaryFile}\` (\`| No | Result | Actual Result | Evidence | Note |\`), and write \`{{TASK_DIR}}/fails-admin.json\`.` : '',
+            ].filter(Boolean).join('\n'),
+          ].filter(Boolean).join('\n\n'),
+        }))
+      : Promise.resolve({ status: 'DONE' });
+    const [pwRes, aiRes] = await Promise.all([pwJob, aiJob]);
+    need(pwRes); need(aiRes);
+    await runDrivePublishWithFallback({
+      id, site, td, pubJobKey,
+      sfCases: pwCases, adminCases: usePwScripts ? aiCases : [], sfSummaryFile: summaryMdName, adminSummaryFile,
+      reportMdName, defaultNote, adminNote: defaultNote, vars,
+    });
+    return;
+  }
+  need(await runJob(J(id, site, aiJobKey, 'retest-execute', 'execute', {
+    vars, extras: ['_auth'],
+    append: [preAppend, baseAiAppend].filter(Boolean).join('\n\n') || undefined,
+  })));
+}
+
 /* ---------- retest round (playbook 06) ---------- */
 async function retestPipeline(id, site, cases) {
   const t = loadTask(id);
@@ -664,16 +1247,39 @@ async function retestPipeline(id, site, cases) {
   const vars = { ROUND: String(round), RETEST_CASES: cases?.length ? cases.join(', ') : 'see the Sheet (Status "Ready for Retest")' };
   log(id, `retest round ${round} (cases: ${vars.RETEST_CASES})`);
 
-  need(await runJob(J(id, site, `${p}retest-plan`, 'retest-plan', 'retestPlan', { vars })));
+  if (usePwScripts) {
+    buildRetestPreContext({ id, round, requestedCases: cases || [], pacxRoot: PACX, taskDir: td, reportDir: reportDir(id) });
+  }
+  need(await runJob(J(id, site, `${p}retest-plan`, 'retest-plan', 'retestPlan', {
+    vars,
+    append: usePwScripts ? `## 0-token pre-built retest context\nRead \`outputs/reports/${id}/retest-context-r${round}.md\` first (contains fails, Ready-for-Retest rows, recent git commits/stat, and regression-map hits) before running extra git/CSV lookups.` : undefined,
+  })));
   const rp = readJson(path.join(td, `retest-r${round}.json`), null);
   if (!rp) throw new Halt('FAILED', `retest-r${round}.json missing in ${td}`);
-  if (!isDone(id, `${p}retest-execute`)) await preflight(id, site);
-  need(await runJob(J(id, site, `${p}retest-execute`, 'retest-execute', 'execute', { vars, extras: ['_auth'] })));
+
+  const requested = [...new Set([...(rp.rerun || []), ...(rp.neighbours || []), ...(rp.regression || []), ...(cases || [])].map(Number).filter(Boolean))];
+  await runScriptedCaseSplitAndPublish({
+    id, site, td, label: `retest round ${round}`,
+    pwJobKey: `${p}retest-sf`, pubJobKey: `${p}retest-publish`, aiJobKey: `${p}retest-execute`,
+    targetCases: requested, vars,
+    summaryMdName: `execution-retest-playwright-r${round}.md`,
+    reportMdName: `retest-r${round}.md`,
+    defaultNote: `Retest round ${round}`,
+  });
   await reviewResults(id, site, p);
   await bugsAuditState(id, site, p);
 
   if ((rp.gapCases || 0) > 0) {
-    need(await runJob(J(id, site, `${p}sheet-gap`, 'sheet-gap', 'sheet', { vars })));
+    await runSheetStepWithFallback(id, site, {
+      key: `${p}sheet-gap`,
+      template: 'sheet-gap',
+      vars,
+      timeoutMin: T.sheet || 20,
+      pwFn: (statusFile, allowAiFallback) => runPlaywrightSheetGap({
+        id, pacxRoot: PACX, taskDir: td, reportDir: reportDir(id), runDir: RUN, round, statusFile,
+        authBotRoot: cfg.authBot?.root, allowAiFallback,
+      }),
+    });
     const t2 = loadTask(id); t2.gapRound = round; delete t2.activeRetestRound; saveTask(t2);
     if (await autoApproveGate(id, site, 'gap')) return gapPipeline(id, site);
     throw new Halt('WAITING_GATE2_GAP', `${rp.gapCases} new gap case(s) from retest round ${round} added to tab #${id}; review, then: node bot.mjs approve ${id} gap`);
@@ -684,14 +1290,23 @@ async function retestPipeline(id, site, cases) {
 
 /** Gap cases approved by Hugo: run only them, then the usual review / bugs / audit / state. */
 async function gapPipeline(id, site) {
+  const td = taskDir(id);
   const round = loadTask(id).gapRound;
   const p = `g${round}-`;
   const vars = { ROUND: String(round), RETEST_CASES: `gap cases of round ${round}` };
-  if (!isDone(id, `${p}gap-execute`)) await preflight(id, site);
-  need(await runJob(J(id, site, `${p}gap-execute`, 'retest-execute', 'execute', {
-    vars, extras: ['_auth'],
-    append: `## Gap cases only (takes precedence)\nRun ONLY the rows of tab #${id} whose Note says "Retest round ${round} gap case" (Hugo approved them at Gate 2). Evidence names \`<No> (<n>).png\`. Then write \`outputs/reports/${id}/gap-r${round}.md\` instead of the retest file, and overwrite fails.json with all cases that are Fail now.`,
-  })));
+  const csvPath = path.join(PACX, 'project', 'test-cases', `${id}.csv`);
+  const gapCases = usePwScripts && fs.existsSync(csvPath)
+    ? findGapCaseNosFromCsv(fs.readFileSync(csvPath, 'utf8'), round)
+    : [];
+  await runScriptedCaseSplitAndPublish({
+    id, site, td, label: `gap round ${round}`,
+    pwJobKey: `${p}gap-sf`, pubJobKey: `${p}gap-publish`, aiJobKey: `${p}gap-execute`,
+    targetCases: gapCases, vars,
+    summaryMdName: `execution-gap-playwright-r${round}.md`,
+    reportMdName: `gap-r${round}.md`,
+    defaultNote: `Retest round ${round} gap case`,
+    baseAiAppend: `## Gap cases only (takes precedence)\nRun ONLY the rows of tab #${id} whose Note says "Retest round ${round} gap case" (Hugo approved them at Gate 2). Evidence names \`<No> (<n>).png\`. Then write \`outputs/reports/${id}/gap-r${round}.md\` instead of the retest file, and overwrite fails.json with all cases that are Fail now.`,
+  });
   await reviewResults(id, site, p);
   await bugsAuditState(id, site, p);
   const t = loadTask(id); delete t.gapRound; saveTask(t);
@@ -714,25 +1329,345 @@ const docTask = (id, site, scope) => withTask(id, site, async (t) => {
   if (!fs.existsSync(path.join(reportDir(id), 'report.md')) || !['WAITING_GATE5', 'CLOSED'].includes(prev))
     throw new Halt(prev, `doc refused: #${id} is ${prev}; only a fully tested task (WAITING_GATE5, report.md written) is documented`);
   if (!fails || fails.fails.length) throw new Halt(prev, `doc refused: #${id} has ${fails ? fails.fails.length + ' Fail case(s)' : 'no fails.json'}; untested or failing features are never documented`);
-  need(await runJob(J(id, site, `doc-${stamp()}`, 'doc', 'doc', { vars: { DOC_SCOPE: scope } })));
+
+  const ts = stamp();
+  if (usePwScripts) {
+    const td = taskDir(id);
+    const rd = reportDir(id);
+    need(await runZeroTokenJob(id, `doc-prep-${ts}`, ({ statusFile }) =>
+      runPlaywrightDocPrep({ id, scope, pacxRoot: PACX, taskDir: td, reportDir: rd, runDir: RUN, statusFile, authBotRoot: cfg.authBot?.root }),
+    { browser: true, timeoutMin: 10 }));
+    need(await runJob(J(id, site, `doc-draft-${ts}`, 'doc-draft', 'docDraft', { browser: false, vars: { DOC_SCOPE: scope } })));
+    await runZeroTokenJob(id, `doc-diagrams-${ts}`, ({ statusFile }) =>
+      runPlaywrightRenderMermaid({ id, pacxRoot: PACX, taskDir: td, reportDir: rd, runDir: RUN, statusFile }),
+    { playwright: true, timeoutMin: 5 });
+    const draftMeta = readJson(path.join(td, 'doc-draft.json'), null);
+    const pwPub = await runZeroTokenJob(id, `doc-pw-publish-${ts}`, ({ statusFile }) =>
+      runPlaywrightDocPublish({
+        id, scope, pacxRoot: PACX, taskDir: td, reportDir: rd, runDir: RUN,
+        expectedVersion: draftMeta?.newVersion || '', statusFile, authBotRoot: cfg.authBot?.root,
+      }), { browser: true, timeoutMin: T.docPublish || 20 });
+    if (pwPub.fallbackAi) {
+      need(await runJob(J(id, site, `doc-publish-${ts}`, 'doc-publish', 'docPublish', { browser: true, vars: { DOC_SCOPE: scope } })));
+      const ver = await runPlaywrightDocVerify({ pacxRoot: PACX, taskDir: td, runDir: RUN, expectedVersion: draftMeta?.newVersion || '', authBotRoot: cfg.authBot?.root });
+      if (ver && !ver.ok && !ver.skipped) log(id, `doc post-verify warnings: ${(ver.errors || []).join('; ')}`);
+    }
+  } else {
+    need(await runJob(J(id, site, `doc-${ts}`, 'doc', 'doc', { vars: { DOC_SCOPE: scope } })));
+  }
   throw new Halt(prev, `Doc updated for "${scope}": outputs/reports/${id}/doc-report.md - please review the Doc and reply`);
 });
+
+const docPlanFile = () => path.join(DIRS.state, 'doc-plan.json');
+const docBatchStopFile = () => path.join(DIRS.gates, '_docbatch.STOP');
+const docSourceRepo = () => path.join(PACX, 'project', 'source', 'pi-ecom-system');
+const cleanDocHeading = (s) => String(s || '').replace(/\s{2,}\d+$/, '').trim();
+const normalizeDocEditMode = (m) => (m === 'replace' ? 'replace' : 'merge');
+
+function buildDocHugoInstructions(item, scope) {
+  const mode = normalizeDocEditMode(item?.editMode);
+  const lines = [
+    '## Hugo Confirmed Instructions (takes precedence over open questions)',
+    `- Target section: \`${scope}\``,
+    mode === 'replace'
+      ? '- Edit mode CONFIRMED BY HUGO: REPLACE — Hugo explicitly authorized replacing outdated body text, workflow steps, and diagrams for this section where appropriate. Do NOT stop with NEED_HUMAN asking confirm replace-vs-merge.'
+      : '- Edit mode CONFIRMED BY HUGO: MERGE (keep existing content & diagram) — Hugo explicitly authorized merging new changes into the existing section: keep valid existing body text and existing diagram images unless clearly broken or contradictory, and update/insert only the changed parts. Do NOT stop with NEED_HUMAN asking confirm replace-vs-merge.',
+  ];
+  const extra = String(item?.note || '').trim();
+  if (extra) lines.push(`- Hugo extra note: ${extra}`);
+  return lines.join('\n');
+}
+
+function loadDocPlan() {
+  return readJson(docPlanFile(), { scannedAt: null, scanning: false, batchRunning: false, items: [] });
+}
+function saveDocPlan(plan) {
+  writeJson(docPlanFile(), plan);
+}
+
+async function runDocScanCommand(targetSite = cfg.defaultSite) {
+  const cur = loadDocPlan();
+  saveDocPlan({ ...cur, scanning: true, scanPid: process.pid, scanStartedAt: now() });
+  try {
+    const plan = await runFullDocScan({
+      pacxRoot: PACX,
+      runDir: RUN,
+      sourceRepo: docSourceRepo(),
+      site: targetSite,
+      authBotRoot: cfg.authBot?.root,
+    });
+    log('doc-scan', `completed: stagingAhead=${plan.scanMeta?.aheadCount || 0}, mainRecent=${plan.scanMeta?.mainRecentCount || 0}, items=${(plan.items || []).length}, stagingReachable=${plan.scanMeta?.stagingReachable}`);
+    return plan;
+  } catch (err) {
+    const failed = loadDocPlan();
+    failed.scanning = false;
+    failed.scanError = String(err?.message || err).slice(0, 220);
+    saveDocPlan(failed);
+    log('doc-scan', `FAILED: ${failed.scanError}`);
+    throw err;
+  } finally {
+    const fin = loadDocPlan();
+    if (fin.scanning) {
+      fin.scanning = false;
+      fin.scanPid = null;
+      saveDocPlan(fin);
+    }
+  }
+}
+
+async function runDocPlanItem(item, { targetSite = cfg.defaultSite, applyMode = 'live', resume = false, followup = false } = {}) {
+  const id = docItemSlug(item);
+  const td = taskDir(id);
+  const rd = reportDir(id);
+  const ts = stamp();
+  const scope = cleanDocHeading(String(item.docSection || item.title || '').replace(/^\[MỤC MỚI ĐỀ XUẤT\]\s*/i, ''));
+  const sdir = td;
+  const partialBefore = readDocPartialState(PACX, id);
+  const allFollowups = readDocDraftFollowups(PACX, id, item);
+  const checkedFollowups = allFollowups.filter((f) => f.checked && !f.done);
+  const isFollowupRun = Boolean(followup && checkedFollowups.length);
+  const canResumePublish = Boolean(!isFollowupRun && resume && partialBefore.hasDraft && applyMode !== 'draft-only');
+
+  // Clear previous completion flags; keep existing doc-draft when resuming partial publish
+  for (const oldKey of [`doc-prep`, `doc-pw-publish`, `doc-publish`, ...(canResumePublish ? [] : [`doc-draft`, `doc-diagrams`])]) {
+    try { fs.unlinkSync(path.join(sdir, `${oldKey}.status`)); } catch {}
+  }
+  if (!canResumePublish && !isFollowupRun) {
+    try { fs.unlinkSync(path.join(sdir, 'doc-draft.json')); } catch {}
+    const qDir = path.join(rd, 'questions');
+    if (fs.existsSync(qDir)) {
+      for (const qf of fs.readdirSync(qDir)) {
+        if (/^doc-/.test(qf)) try { fs.unlinkSync(path.join(qDir, qf)); } catch {}
+      }
+    }
+  }
+
+  const followupBlock = isFollowupRun
+    ? [
+        '',
+        '## QA Follow-up Verification Checklist Confirmed by Hugo (COMPLETE THESE NOW)',
+        ...checkedFollowups.map((f, i) => `- [${i + 1}] ${f.title}${f.detail ? ` — ${f.detail}` : ''}${f.source ? ` (ref: ${f.source})` : ''}`),
+        '- Inspect the exact staging branch source files & live Staging scan evidence in `doc-context.md` to verify each item above cleanly.',
+        '- Update `doc-draft.md` cleanly with final confirmed rules/behaviors (ZERO `[NEEDS VERIFICATION]` tags) and apply the confirmed deltas to the live Google Doc.',
+      ].join('\n')
+    : '';
+  const hugoAppend = [buildDocHugoInstructions(item, scope), followupBlock].filter(Boolean).join('\n');
+
+  need(await runZeroTokenJob(id, `doc-prep-${ts}`, ({ statusFile }) =>
+    runPlaywrightDocPrep({
+      id,
+      scope,
+      pacxRoot: PACX,
+      taskDir: td,
+      reportDir: rd,
+      runDir: RUN,
+      statusFile,
+      allowMissingCsv: true,
+      targetTaskId: item.linkedTaskId || null,
+      scanContext: {
+        sourceSummary: item.sourceSummary || '',
+        stagingSummary: item.stagingSummary || '',
+        note: [item.note || '', `Hugo editMode: ${normalizeDocEditMode(item.editMode).toUpperCase()}`].filter(Boolean).join('\n'),
+      },
+      authBotRoot: cfg.authBot?.root,
+    }),
+  { browser: true, timeoutMin: 10 }));
+
+  if (canResumePublish) {
+    log('doc-batch', `${id}: resuming Phase 2 publish from existing doc-draft.md (skipping doc-draft & doc-diagrams)`);
+  } else {
+    const draftRes = await runJob(J(id, targetSite, `doc-draft-${ts}`, 'doc-draft', 'docDraft', {
+      browser: false,
+      aiSpec: item.aiSpec || undefined,
+      vars: { DOC_SCOPE: scope },
+      append: hugoAppend,
+    }));
+    need(draftRes);
+
+    await runZeroTokenJob(id, `doc-diagrams-${ts}`, ({ statusFile }) =>
+      runPlaywrightRenderMermaid({ id, pacxRoot: PACX, taskDir: td, reportDir: rd, runDir: RUN, statusFile }),
+    { playwright: true, timeoutMin: 5 });
+  }
+
+  const draftMeta = readJson(path.join(td, 'doc-draft.json'), null);
+  prepareDocPublishBundle({ id, taskDir: td, reportDir: rd });
+
+  if (applyMode !== 'draft-only') {
+    const resumeNotes = partialBefore.hasPartialPublish || canResumePublish
+      ? [
+          '',
+          '## Resume Partial Publish (CRITICAL — do NOT repeat already-applied edits)',
+          '- Inspect live Google Doc and `orchestrator/doc-context.md` first: any edit already present in the Doc MUST be skipped cleanly (do NOT duplicate).',
+          '- Complete ALL remaining unapplied edits (`Not done`), `Version Summary`, `Cover`, and `TOC`.',
+          '- If `browser_batch` is denied or unavailable, NEVER stop — proceed step-by-step with `computer` (`left_click`, `type`, `key`, Google Docs `Insert > Table`).',
+          partialBefore.phase2Section ? `\n### Previous Phase 2 State\n${partialBefore.phase2Section}` : '',
+        ].filter(Boolean).join('\n')
+      : '';
+    const publishAppend = [hugoAppend, resumeNotes].filter(Boolean).join('\n');
+    const pwPub = await runZeroTokenJob(id, `doc-pw-publish-${ts}`, ({ statusFile }) =>
+      runPlaywrightDocPublish({
+        id, scope, pacxRoot: PACX, taskDir: td, reportDir: rd, runDir: RUN,
+        expectedVersion: draftMeta?.newVersion || '', statusFile, authBotRoot: cfg.authBot?.root,
+      }), { browser: true, timeoutMin: T.docPublish || 20 });
+    if (pwPub.fallbackAi) {
+      need(await runJob(J(id, targetSite, `doc-publish-${ts}`, 'doc-publish', 'docPublish', {
+        browser: true,
+        vars: { DOC_SCOPE: scope },
+        append: publishAppend,
+      })));
+      const ver = await runPlaywrightDocVerify({ pacxRoot: PACX, taskDir: td, runDir: RUN, expectedVersion: draftMeta?.newVersion || '', authBotRoot: cfg.authBot?.root });
+      if (ver && !ver.ok && !ver.skipped) log(id, `doc post-verify warnings: ${(ver.errors || []).join('; ')}`);
+    }
+  }
+
+  return {
+    slug: id,
+    newVersion: draftMeta?.newVersion || null,
+    checkedFollowupIds: checkedFollowups.map((f) => f.id),
+    lastReport: fs.existsSync(path.join(rd, 'doc-report.md')) ? `outputs/reports/${id}/doc-report.md` : null,
+    lastDraft: fs.existsSync(path.join(rd, 'doc-draft.md')) ? `outputs/reports/${id}/doc-draft.md` : null,
+    lastChangeRecord: fs.existsSync(path.join(PACX, 'project', 'docs', 'drafts', `${id}-doc-change-record.md`))
+      ? `project/docs/drafts/${id}-doc-change-record.md`
+      : null,
+  };
+}
+
+async function runDocBatchCommand(itemIds, { targetSite = cfg.defaultSite, applyMode = 'live', resume = false, followup = false } = {}) {
+  try { fs.unlinkSync(docBatchStopFile()); } catch {}
+  const initPlan = loadDocPlan();
+  initPlan.batchRunning = true;
+  initPlan.batchPid = process.pid;
+  initPlan.batchStartedAt = now();
+  initPlan.applyMode = applyMode;
+  saveDocPlan(initPlan);
+
+  const selectedChain = resolveChain(ai, { key: 'doc-draft', kind: 'docDraft', browser: false });
+  const aiModelLabel = selectedChain.map((a) => `${a.provider}:${a.model}`).join(' → ');
+
+  try {
+    for (const itemId of itemIds) {
+      if (fs.existsSync(docBatchStopFile())) {
+        const stoppedPlan = loadDocPlan();
+        for (const it of stoppedPlan.items || []) {
+          if (itemIds.includes(it.id) && (it.status === 'QUEUED' || it.status === 'RUNNING')) it.status = 'STOPPED';
+        }
+        saveDocPlan(stoppedPlan);
+        log('doc-batch', 'stopped by Hugo');
+        break;
+      }
+
+      const planNow = loadDocPlan();
+      const target = (planNow.items || []).find((x) => x.id === itemId);
+      if (!target) continue;
+      if (target.docSection) target.docSection = cleanDocHeading(target.docSection);
+      const itemDraftChain = resolveChain(ai, { key: 'doc-draft', kind: 'docDraft', browser: false, aiSpec: target.aiSpec || undefined });
+      const itemPublishChain = applyMode === 'draft-only' ? [] : resolveChain(ai, { key: 'doc-publish', kind: 'docPublish', browser: true });
+      const itemAiLabel = [itemDraftChain.map((a) => `${a.provider}:${a.model}`).join(' → '), itemPublishChain.length ? `pub:${itemPublishChain[0].provider}:${itemPublishChain[0].model}` : ''].filter(Boolean).join(' | ');
+      target.status = 'RUNNING';
+      target.aiModel = itemAiLabel || aiModelLabel;
+      target.lastError = null;
+      target.updatedAt = now();
+      saveDocPlan(planNow);
+      log('doc-batch', `start "${target.title}" -> Doc section "${target.docSection}" (${target.aiModel}, editMode=${normalizeDocEditMode(target.editMode)}, apply=${applyMode}, resume=${resume}, followup=${followup})`);
+
+      try {
+        const out = await runDocPlanItem(target, { targetSite, applyMode, resume, followup });
+        const afterPlan = loadDocPlan();
+        const doneItem = (afterPlan.items || []).find((x) => x.id === itemId);
+        if (doneItem) {
+          doneItem.status = 'DONE';
+          doneItem.lastReport = out.lastReport;
+          doneItem.lastDraft = out.lastDraft;
+          doneItem.lastChangeRecord = out.lastChangeRecord;
+          doneItem.newVersion = out.newVersion;
+          doneItem.lastError = null;
+          const allF = readDocDraftFollowups(PACX, docItemSlug(doneItem), doneItem);
+          const doneIds = new Set(out.checkedFollowupIds || []);
+          if (allF.length) {
+            doneItem.followups = allF.map((f) => (doneIds.has(f.id) ? { ...f, done: true, checked: false } : f));
+          }
+          doneItem.updatedAt = now();
+          saveDocPlan(afterPlan);
+        }
+        // Keep state/<docSlug>.json synchronized so finished Doc items never leave fake orphan RUNNING desks on the 2D floor.
+        const stPath = stateFile(out.slug);
+        if (fs.existsSync(stPath)) {
+          const stDoc = loadTask(out.slug);
+          stDoc.stage = 'DONE';
+          stDoc.message = `Doc hoàn tất (${target.docSection || out.slug}${out.newVersion ? ' v' + out.newVersion : ''})`;
+          for (const j of Object.values(stDoc.jobs || {})) {
+            if (j.status === 'RUNNING' || j.status === 'QUEUED') {
+              j.status = 'STOPPED (superseded)';
+              j.endedAt = j.endedAt || now();
+            }
+          }
+          saveTask(stDoc);
+        }
+        log('doc-batch', `DONE "${target.title}" -> ${out.lastReport || out.lastDraft}`);
+      } catch (err) {
+        const slug = docItemSlug(target);
+        const stPath = stateFile(slug);
+        const msg = String(err?.message || err).split(/\r?\n/)[0].slice(0, 240);
+        if (fs.existsSync(stPath)) {
+          const stDoc = loadTask(slug);
+          stDoc.stage = 'FAILED';
+          stDoc.message = msg;
+          for (const j of Object.values(stDoc.jobs || {})) {
+            if ((j.status === 'RUNNING' || j.status === 'QUEUED') && (!j.pid || !pidAlive(j.pid))) {
+              j.status = 'STOPPED';
+              j.endedAt = j.endedAt || now();
+            }
+          }
+          saveTask(stDoc);
+        }
+        const errPlan = loadDocPlan();
+        const failItem = (errPlan.items || []).find((x) => x.id === itemId);
+        if (failItem) {
+          failItem.status = 'FAILED';
+          failItem.lastError = msg;
+          failItem.updatedAt = now();
+          saveDocPlan(errPlan);
+        }
+        log('doc-batch', `FAILED "${target.title}": ${msg}`);
+      }
+    }
+  } finally {
+    const fin = loadDocPlan();
+    if (!fin.batchPid || fin.batchPid === process.pid || !pidAlive(fin.batchPid)) {
+      fin.batchRunning = false;
+      fin.batchPid = null;
+      fin.batchEndedAt = now();
+      saveDocPlan(fin);
+      try { fs.unlinkSync(docBatchStopFile()); } catch {}
+    }
+  }
+}
 
 /** Close-out (rules/11): Hugo confirmed (`bot close <ID>`). Check + manifest by an agent, move by tools/close-task.cmd, then CLOSED in task-index. */
 const closeTask = (id, site, includeLocal) => withTask(id, site, async () => {
   const rep = path.join(reportDir(id), 'report.md');
   if (!fs.existsSync(rep) || !/Release Gate/i.test(fs.readFileSync(rep, 'utf8'))) throw new Halt('BLOCKED', `close-out needs playbook 08 first: ${rep} with Audit and Release Gate`);
-  need(await runJob(J(id, site, `close-${stamp()}`, 'close', 'close', { vars: { LOCAL_EVIDENCE_RULE: includeLocal ? '(Hugo asked to include it: add it to the manifest too)' : 'unless Hugo asks (he did not)' } })));
+  if (usePwScripts) {
+    need(await runZeroTokenJob(id, `close-${stamp()}`, ({ statusFile }) =>
+      runPlaywrightClose({
+        id, pacxRoot: PACX, reportDir: reportDir(id), runDir: RUN,
+        includeLocalEvidence: includeLocal, statusFile, authBotRoot: cfg.authBot?.root,
+      }), { browser: true, timeoutMin: T.close || 20 }));
+  } else {
+    need(await runJob(J(id, site, `close-${stamp()}`, 'close', 'close', { vars: { LOCAL_EVIDENCE_RULE: includeLocal ? '(Hugo asked to include it: add it to the manifest too)' : 'unless Hugo asks (he did not)' } })));
+  }
   if (!fs.existsSync(path.join(reportDir(id), 'cleanup-manifest.txt'))) throw new Halt('FAILED', 'cleanup-manifest.txt missing after the close job');
   const preview = spawnSync('cmd', ['/c', 'tools\\close-task.cmd', id, '-WhatIf'], { cwd: PACX, encoding: 'utf8', windowsHide: true, input: '\r\n' });
   log(id, `close-task preview: ${(preview.stdout || '').trim().split(/\r?\n/).slice(-2).join(' | ')}`);
   const mv = spawnSync('cmd', ['/c', 'tools\\close-task.cmd', id], { cwd: PACX, encoding: 'utf8', windowsHide: true, input: '\r\n' });
   log(id, `close-task: ${(mv.stdout || '').trim().split(/\r?\n/).slice(-3).join(' | ')}`);
   if (mv.status !== 0 || !fs.existsSync(path.join(PACX, '_to_delete', id, 'cleanup-log.txt'))) throw new Halt('FAILED', `close-task.cmd failed (exit ${mv.status}): ${(mv.stderr || mv.stdout || '').trim().slice(0, 300)}`);
-  need(await withPacxLock(id, 'close-out', () => runJob(J(id, site, `close-state-${stamp()}`, 'state-merge', 'stateMerge', {
+  await runStateMergeStage(id, site, {
+    key: `close-state-${stamp()}`,
     statusDir: path.join(DIRS.state, 'close', id),
+    isCloseOut: true,
     append: `## Close-out (takes precedence)\nHugo confirmed #${id} closed; its files were moved to _to_delete/${id}/ (log: _to_delete/${id}/cleanup-log.txt). Do NOT read outputs/reports/${id}/ (moved). Only: set the #${id} row of project/knowledge/task-index.md to state CLOSED with today's date (keep the summary written at playbook 08), append one activity-log line, refresh briefing and handoff, run node tools/check-workspace.js.`,
-  }))));
+  });
   throw new Halt('CLOSED', `#${id} closed: files moved to _to_delete/${id}/ (Hugo deletes that folder himself)`);
 });
 
@@ -754,6 +1689,17 @@ function checkTaskIndexState(id) {
     }
   }
   return null;
+}
+
+function autoResolveTaskQuestions(id, { reason = '', markApplied = true } = {}) {
+  const aqCfg = readJson(path.join(HERE, 'config', 'bot.json'), cfg)?.autoQuestions || cfg.autoQuestions;
+  if (aqCfg && aqCfg.enabled === false) return { resolvedCount: 0, items: [] };
+  const cleanId = String(id).replace(/^#/, '').trim();
+  const res = autoResolveQuestions(reportDir(cleanId), { pacxRoot: PACX, id: cleanId, markApplied });
+  if (res.resolvedCount > 0) {
+    log(cleanId, `auto-decided ${res.resolvedCount} open question(s)${reason ? ` (${reason})` : ''} using QA assumptions`);
+  }
+  return res;
 }
 
 async function withTask(id, site, fn, opts = {}) {
@@ -778,7 +1724,9 @@ async function withTask(id, site, fn, opts = {}) {
     t.profile = ai.profileName;
     saveTask(t);
     await fn(t);
+    autoResolveTaskQuestions(cleanId, { reason: 'done' });
   } catch (e) {
+    autoResolveTaskQuestions(cleanId, { reason: e instanceof Halt ? e.state : 'error' });
     const t = loadTask(cleanId);
     if (e instanceof Halt) {
       t.stage = e.state; t.message = e.message; t.history.push({ at: now(), state: e.state, message: e.message }); saveTask(t);
@@ -793,20 +1741,142 @@ async function withTask(id, site, fn, opts = {}) {
 }
 
 /* ---------- auto / watch (Q13-Q14: resume unfinished tasks, retest "Ready for Retest") ---------- */
-const listTasks = () => fs.readdirSync(DIRS.state).filter((f) => /^[^_].*\.json$/.test(f)).map((f) => readJson(path.join(DIRS.state, f), null)).filter(Boolean);
+const listTasks = () =>
+  fs.readdirSync(DIRS.state)
+    .filter((f) => /^[^_].*\.json$/.test(f) && f !== 'alerts.json' && f !== 'backup.json')
+    .map((f) => readJson(path.join(DIRS.state, f), null))
+    .filter((t) => t && t.id != null && t.jobs && typeof t.jobs === 'object');
 
 /** The sites a task was started with ("SG, MY" -> "SG,MY"); fallback for a task the bot has not run yet. */
 function taskSites(id, fallback) {
   try { const s = String(loadTask(id)?.site || '').split(/[s,]+/).filter((x) => /^(SG|MY|TH|PH)$/i.test(x)); return s.length ? s.join(',') : fallback; } catch { return fallback; }
 }
 
-async function autoOnce(site) {
+const watchPolicyFile = () => path.join(DIRS.state, '_watch-policy.json');
+function isWatchAutoAiEnabled() {
+  const liveCfg = readJson(path.join(HERE, 'config', 'bot.json'), cfg);
+  const policy = readJson(watchPolicyFile(), null);
+  if (policy && typeof policy.autoResumeAi === 'boolean') return policy.autoResumeAi;
+  if (fs.existsSync(path.join(DIRS.state, 'WATCH_AUTO_AI_ON'))) return true;
+  return liveCfg?.watch?.autoResumeAi === true;
+}
+
+function loadTaskPriorityMap() {
+  const map = new Map();
+  const trelloRoot = process.env.PACX_BOT_TRELLOBOT || 'S:\\work-space\\trello-claude-bot';
+  const briefs = readJson(path.join(trelloRoot, 'data', 'card-briefs.json'), {});
+  for (const b of Object.values(briefs || {})) {
+    const tid = String(b?.taskId || '').replace(/^#/, '').trim();
+    if (!tid) continue;
+    const pri = classifyCardPriority(b.labels);
+    map.set(tid, {
+      priority: b.priority || pri.label || '',
+      priorityRank: Number.isFinite(b.priorityRank) ? b.priorityRank : pri.rank,
+    });
+  }
+  const watchReady = readJson(path.join(DIRS.state, '_watch_ready.json'), null);
+  for (const entry of [...(watchReady?.resume || []), ...(watchReady?.retest || [])]) {
+    const tid = String(entry?.id || '').replace(/^#/, '').trim();
+    if (!tid) continue;
+    const rank = Number.isFinite(entry.priorityRank) ? entry.priorityRank : classifyCardPriority(entry.labels).rank;
+    const prev = map.get(tid);
+    if (!prev || rank < prev.priorityRank) {
+      map.set(tid, { priority: entry.priority || prev?.priority || '', priorityRank: rank });
+    }
+  }
+  return map;
+}
+
+function sortTaskIdsByPriority(ids, priMap = loadTaskPriorityMap()) {
+  return [...ids]
+    .map((id, idx) => {
+      const clean = String(id).replace(/^#/, '').trim();
+      const hit = priMap.get(clean);
+      return { id: clean, idx, priority: hit?.priority || '', rank: Number.isFinite(hit?.priorityRank) ? hit.priorityRank : 7 };
+    })
+    .sort((a, b) => (a.rank - b.rank) || (a.idx - b.idx));
+}
+
+async function runSecurityAuditAiJob({ targetSite = cfg.defaultSite, scope = '' } = {}) {
+  const startedAt = now();
+  const secRunId = `sec-${stamp()}`;
+  const secOutRel = `outputs/security-runs/${secRunId}`;
+  const secOutDir = path.join(PACX, secOutRel);
+  setSuiteRunningState(RUN, 'securityAi', { running: true, pid: process.pid, startedAt, site: targetSite, secRunId });
+  try {
+    const baseline = await runSecurityStaticAndHeadersSuite({ pacxRoot: PACX, runDir: RUN, site: targetSite });
+    fs.mkdirSync(secOutDir, { recursive: true });
+    const ctxRel = `${secOutRel}/context.json`;
+    fs.writeFileSync(path.join(PACX, ctxRel), JSON.stringify({
+      generatedAt: startedAt,
+      site: targetSite,
+      scope: scope || 'Backend Express API, Auth/Session, Multi-Org Isolation, Payment Webhooks, Storefront & Portal',
+      baseline,
+      skillDir: '.claude/skills/security-audit',
+    }, null, 2) + '\n');
+
+    const res = await runJob(J('_security', targetSite, secRunId, 'security-audit', 'securityAudit', {
+      browser: false,
+      vars: {
+        SEC_OUT_DIR: secOutRel,
+        SEC_CONTEXT_FILE: ctxRel,
+        SEC_SCOPE: scope || 'Backend Express API, Auth/Session, Multi-Org BOLA/IDOR, Stripe/Xendit Webhooks, Storefront & Portal',
+      },
+    }));
+    const validation = await validateCloudflareSecurityOutputs({ pacxRoot: PACX, secOutDir });
+    const findingsDoc = readJson(path.join(secOutDir, 'findings.json'), null);
+    const findingsList = Array.isArray(findingsDoc) ? findingsDoc : (findingsDoc?.findings || []);
+    const counts = { critical: 0, high: 0, medium: 0, low: 0, info: 0 };
+    for (const f of findingsList) {
+      const sv = String(f?.severity || '').toLowerCase();
+      if (sv === 'critical') counts.critical++;
+      else if (sv === 'high') counts.high++;
+      else if (sv === 'medium') counts.medium++;
+      else if (sv === 'low') counts.low++;
+      else counts.info++;
+    }
+    const out = {
+      kind: 'securityAi',
+      secRunId,
+      site: targetSite,
+      startedAt,
+      endedAt: now(),
+      jobStatus: res.status,
+      validatorOk: validation.ok,
+      validatorErrors: validation.errors,
+      outDir: secOutRel,
+      findingsCount: findingsList.length,
+      counts,
+      topFindings: findingsList.slice(0, 8).map((f) => ({
+        id: f.id || '',
+        severity: f.severity || '',
+        title: f.title || f.summary || '',
+        location: f.file || f.location || '',
+      })),
+      overall: res.status !== 'DONE' ? 'FAIL' : (counts.critical + counts.high > 0) ? 'FAIL' : (counts.medium > 0 ? 'WARN' : 'PASS'),
+    };
+    const autoJson = path.join(RUN, 'state', 'automation', 'security-ai-latest.json');
+    writeJson(autoJson, out);
+    return out;
+  } finally {
+    setSuiteRunningState(RUN, 'securityAi', { running: false, pid: null, endedAt: now() });
+  }
+}
+
+async function autoOnce(site, opts = {}) {
   const L = readPacxLock();
   if (L.held && !L.stale && !L.byBot) { log('auto', `PACX LOCK held by another session (${L.line}); skipped this round`); return []; }
-  const known = listTasks().filter((t) => !FINISHED.has(t.stage)).map((t) => `#${t.id}:${t.stage}`).join(', ') || '(none)';
+  const knownTasks = listTasks().filter((t) => !FINISHED.has(t.stage));
+  const known = knownTasks.map((t) => `#${t.id}:${t.stage}`).join(', ') || '(none)';
   const key = `scan-${stamp()}`;
   const scanFile = path.join(taskDir('_scan'), `${key}.json`);
-  const r = await runJob(J('_scan', site, key, 'scan', 'scan', { vars: { KNOWN_TASKS: known, SCAN_FILE: scanFile } }));
+  const r = usePwScripts
+    ? await runZeroTokenJob('_scan', key, ({ statusFile }) =>
+        runPlaywrightScan({
+          pacxRoot: PACX, knownTasks, scanFile, statusFile,
+          dismissedIds: getDismissedIds(), runDir: RUN, authBotRoot: cfg.authBot?.root,
+        }), { browser: true, timeoutMin: T.scan || 15 })
+    : await runJob(J('_scan', site, key, 'scan', 'scan', { vars: { KNOWN_TASKS: known, SCAN_FILE: scanFile } }));
   if (r.status !== 'DONE') { log('auto', `scan -> ${r.status}`); return []; }
   const scan = readJson(scanFile, null);
   if (!scan) { log('auto', `scan file missing: ${scanFile}`); return []; }
@@ -824,11 +1894,41 @@ async function autoOnce(site) {
   if (vpnBlocked.length && (await probeStagingReachable(site.split(/[\s,]+/)[0] || 'SG'))) {
     clearPreflightCache();
     extraResume.push(...vpnBlocked);
-    log('auto', `VPN/staging reachable again -> auto-resuming BLOCKED tasks: ${vpnBlocked.map((x) => '#' + x).join(', ')}`);
+    log('auto', `VPN/staging reachable again -> recovery ready for BLOCKED tasks: ${vpnBlocked.map((x) => '#' + x).join(', ')}`);
+  }
+
+  const liveCfg = readJson(path.join(HERE, 'config', 'bot.json'), cfg);
+  const watchAutoAi = opts.autoAi ?? (!opts.fromWatch || isWatchAutoAiEnabled() || argv.includes('--auto-ai'));
+  const autoRetestAi = opts.autoRetest ?? (liveCfg?.watch?.autoRetestAi === true);
+  writeJson(path.join(DIRS.state, '_watch_ready.json'), {
+    generatedAt: scan.generatedAt || now(),
+    zeroTokenScan: usePwScripts,
+    autoResumeAi: watchAutoAi,
+    autoRetestAi,
+    resume: scan.resume || [],
+    retest,
+    skipCount: (scan.skip || []).length,
+    vpnRecovered: extraResume,
+  });
+
+  if (!watchAutoAi) {
+    const readyList = [...resume, ...extraResume].map((x) => '#' + x).join(', ') || '-';
+    const retestList = retest.map((x) => '#' + x.id).join(', ') || '-';
+    log('auto', `0-token watch guard: autoResumeAi=false -> skipping automatic AI runs (ready: ${readyList} | retest: ${retestList})`);
+    return [];
+  }
+
+  const priMap = loadTaskPriorityMap();
+  const orderedResume = sortTaskIdsByPriority([...resume, ...extraResume], priMap);
+  const activeRetest = opts.fromWatch && !autoRetestAi
+    ? []
+    : [...retest].sort((a, b) => (a.priorityRank ?? priMap.get(String(a.id))?.priorityRank ?? 7) - (b.priorityRank ?? priMap.get(String(b.id))?.priorityRank ?? 7));
+  if (orderedResume.length > 1) {
+    log('auto', `priority order: ${orderedResume.map((x) => `#${x.id}${x.priority ? `[${x.priority}]` : ''}`).join(' -> ')}`);
   }
   return Promise.all([
-    ...[...resume, ...extraResume].map((id) => runTask(id, taskSites(id, site))),
-    ...retest.map((x) => runTask(String(x.id), taskSites(String(x.id), site), null, { retest: true, cases: x.cases })),
+    ...orderedResume.map((x) => runTask(x.id, taskSites(x.id, site))),
+    ...activeRetest.map((x) => runTask(String(x.id), taskSites(String(x.id), site), null, { retest: true, cases: x.cases })),
   ]);
 }
 
@@ -919,11 +2019,17 @@ function abortTaskNow(id, reason) {
   return t;
 }
 
-/** Stops any running processes for `<id>` and deletes all local bot files (`state/<id>.json`, `logs/<id>`, `gates/<id>.*`, `.generated/<id>.*`) from disk.
- * If `purgePacx` is true, also removes `_to_delete/<id>` and `outputs/reports/<id>` in the PACX repository. */
-function deleteTaskFilesNow(id, purgePacx = false) {
+/** Stops any running processes for `<id>`, removes bot state/log/gate files + PACX report outputs
+ * (`outputs/reports/<id>`, `outputs/evidence/<id>`, `outputs/bugs/<id>`, `_to_delete/<id>`),
+ * and deletes `qa_tasks/<id>` from Cloud Firestore — NEVER touches `tests/tasks/<id>` task scripts. */
+function deleteTaskFilesNow(id, opts = false) {
   const cleanId = String(id).replace(/^#/, '');
-  if (!/^[A-Za-z0-9_-]{1,16}$/.test(cleanId)) throw new Error('ID task không hợp lệ');
+  if (!/^[A-Za-z0-9_-]{1,48}$/.test(cleanId)) throw new Error('ID task không hợp lệ');
+  const purgePacx = typeof opts === 'boolean' ? opts : Boolean(opts?.purgePacx);
+  const purgeReports = typeof opts === 'object' && opts !== null && opts.purgeReports === false ? false : true;
+  const targetPacx = typeof opts === 'object' && opts?.pacxRoot ? opts.pacxRoot : PACX;
+  const allowPacxDelete = Boolean(targetPacx && fs.existsSync(targetPacx) && (!process.env.PACX_BOT_HOME || path.resolve(RUN) === path.resolve(HERE) || typeof opts === 'object' && opts?.pacxRoot || purgePacx));
+
   // 1. Kill any running processes for this task first
   if (fs.existsSync(stateFile(cleanId))) {
     const t = loadTask(cleanId);
@@ -960,26 +2066,29 @@ function deleteTaskFilesNow(id, purgePacx = false) {
     }
   }
 
-  // Optional: Purge PACX staged folder if requested
-  if (purgePacx && PACX && fs.existsSync(PACX)) {
-    rmFile(path.join(PACX, '_to_delete', cleanId), `PACX/_to_delete/${cleanId}`);
-    rmFile(path.join(PACX, 'outputs', 'reports', cleanId), `PACX/outputs/reports/${cleanId}`);
-    rmFile(path.join(PACX, 'outputs', 'evidence', cleanId), `PACX/outputs/evidence/${cleanId}`);
-    rmFile(path.join(PACX, 'outputs', 'bugs', cleanId), `PACX/outputs/bugs/${cleanId}`);
+  // Clean task reports & evidence only; NEVER touch tools/pipeline/qa-repo/tests/tasks/<id> scripts
+  if (allowPacxDelete && (purgeReports || purgePacx)) {
+    rmFile(path.join(targetPacx, '_to_delete', cleanId), `PACX/_to_delete/${cleanId}`);
+    rmFile(path.join(targetPacx, 'outputs', 'reports', cleanId), `PACX/outputs/reports/${cleanId}`);
+    rmFile(path.join(targetPacx, 'outputs', 'evidence', cleanId), `PACX/outputs/evidence/${cleanId}`);
+    rmFile(path.join(targetPacx, 'outputs', 'bugs', cleanId), `PACX/outputs/bugs/${cleanId}`);
   }
 
-  // 3. Record in state/_dismissed.json so open rows in PACX task-index.md do not re-surface until run again
+  // 3. Remove task document from Cloud Firestore if configured
+  queueFirestoreDelete('qa_tasks', cleanId, { runDir: RUN, rootDir: HERE });
+
+  // 4. Record in state/_dismissed.json so open rows in PACX task-index.md do not re-surface until run again
   const set = getDismissedIds();
   set.add(cleanId);
   writeJson(dismissedFile(), { ids: [...set], updatedAt: now() });
 
-  log(cleanId, `deleted local task files from machine: ${removed.join(', ') || '(dismissed from index)'}`);
+  log(cleanId, `deleted task reports & local files (scripts kept if any): ${removed.join(', ') || '(dismissed from index)'}`);
   return removed;
 }
 
 /** Dashboard buttons (POST /api/action). Each action does exactly what the matching bot command does. */
 function dashboardAction(o = {}) {
-  const idOk = (x) => /^[A-Za-z0-9_-]{1,16}$/.test(String(x ?? ''));
+  const idOk = (x) => /^[A-Za-z0-9_-]{1,48}$/.test(String(x ?? ''));
   const siteOk = (x) => ['SG', 'MY', 'TH', 'PH'].includes(x);
   if (o.action === 'run') {
     const ids = [...new Set((Array.isArray(o.ids) ? o.ids : []).map(String))];
@@ -1002,14 +2111,55 @@ function dashboardAction(o = {}) {
       }
     }
 
+    const ordered = sortTaskIdsByPriority(ids);
     const siteArg = sites.join(',');
     const siteLabel = sites.join(', ');
-    for (const id of ids) {
-      undismissTask(id);
-      const pid = spawnSession(id, ['run', id, '--site', siteArg]);
-      log(id, `dashboard: run --site ${siteLabel} (session pid ${pid})`);
+    const validFrom = new Set(['plan', 'analyze', 'cases', 'review-cases', 'sheet', 'gate2', 'execute', 'review-results', 'bugs-audit', 'gate5']);
+    const fromStage = o.from ? String(o.from) : '';
+    if (fromStage && !validFrom.has(fromStage)) throw new Error(`Stage '${fromStage}' không hợp lệ`);
+    for (const item of ordered) {
+      undismissTask(item.id);
+      if (o.skipSheet && !isDone(item.id, 'sheet')) {
+        try {
+          fs.mkdirSync(taskDir(item.id), { recursive: true });
+          fs.writeFileSync(path.join(taskDir(item.id), 'sheet.status'), 'DONE\n');
+          const t = loadTask(item.id);
+          if (t.jobs?.sheet) { t.jobs.sheet.status = 'DONE'; saveTask(t); }
+        } catch {}
+      }
+      if (fromStage === 'execute' && !hasGate(item.id, 'gate2.approved')) {
+        try { approveGate(item.id, 'gate2'); } catch {}
+      }
+      const args = ['run', item.id, '--site', siteArg, ...(fromStage ? ['--from', fromStage] : [])];
+      const pid = spawnSession(item.id, args);
+      log(item.id, `dashboard: run --site ${siteLabel}${fromStage ? ` --from ${fromStage}` : ''}${item.priority ? ` [${item.priority}]` : ''} (session pid ${pid})`);
     }
-    return { message: `Đã mở ${ids.length} phiên: ${ids.map((x) => '#' + x).join(', ')} trên site [${siteLabel}]. Các phiên dùng chung slot.` };
+    const labelList = ordered.map((x) => `#${x.id}${x.priority ? ` (${x.priority})` : ''}`).join(' → ');
+    return { message: `Đã mở ${ordered.length} phiên${fromStage ? ` (từ ${fromStage})` : ''} theo thứ tự ưu tiên [${labelList}] trên site [${siteLabel}].` };
+  }
+  if (o.action === 'retest') {
+    const rawIds = Array.isArray(o.ids) ? o.ids : o.id ? [o.id] : [];
+    const ids = [...new Set(rawIds.map((x) => String(x ?? '').replace(/^#/, '').trim()).filter(Boolean))];
+    const rawSites = Array.isArray(o.sites) && o.sites.length
+      ? o.sites
+      : String(o.site || cfg.defaultSite).split(/[\s,]+/).filter(Boolean);
+    const sites = [...new Set(rawSites.map((s) => String(s).toUpperCase()))];
+    if (!ids.length || ids.length > 8 || !ids.every(idOk)) throw new Error('ID task không hợp lệ (tối đa 8 ID, chỉ chữ và số)');
+    if (!sites.length || !sites.every(siteOk)) throw new Error('Các site phải thuộc SG, MY, TH, PH');
+    const rawCases = Array.isArray(o.cases) ? o.cases : String(o.cases || '').split(/[\s,]+/).filter(Boolean);
+    const casesList = rawCases.map((n) => Number(n)).filter((n) => Number.isInteger(n) && n > 0);
+    const casesArg = casesList.length ? casesList.join(',') : '';
+    const ordered = sortTaskIdsByPriority(ids);
+    const siteArg = sites.join(',');
+    const siteLabel = sites.join(', ');
+    for (const item of ordered) {
+      undismissTask(item.id);
+      const args = ['retest', item.id, ...(casesArg && ordered.length === 1 ? [casesArg] : []), '--site', siteArg];
+      const pid = spawnSession(item.id, args);
+      log(item.id, `dashboard: retest${casesArg && ordered.length === 1 ? ` cases=[${casesArg}]` : ''} --site ${siteLabel} (session pid ${pid})`);
+    }
+    const labelList = ordered.map((x) => `#${x.id}`).join(', ');
+    return { message: `Đã mở phiên retest cho [${labelList}]${casesArg && ordered.length === 1 ? ` (case ${casesArg})` : ''} trên site [${siteLabel}].` };
   }
   if (o.action === 'qa-suite') {
     // Smoke / regression of the 4 sites through pacx-auth-bot (same as `npm run qa:smoke` / `qa:regression` there)
@@ -1017,7 +2167,7 @@ function dashboardAction(o = {}) {
     if (!['smoke', 'regression'].includes(suite)) throw new Error('suite phải là smoke hoặc regression');
     const sites = [...new Set((Array.isArray(o.sites) && o.sites.length ? o.sites : ['all']).map((s) => String(s).toUpperCase()))];
     if (!(sites.length === 1 && sites[0] === 'ALL') && !sites.every(siteOk)) throw new Error('Các site phải thuộc SG, MY, TH, PH');
-    const cli = path.join(cfg.authBot?.root || 'S:\pacx-auth-bot', cfg.authBot?.cli || 'dist/cli.js');
+    const cli = path.join(cfg.authBot?.root || 'S:\\work-space\\pacx-auth-bot', cfg.authBot?.cli || 'dist/cli.js');
     if (!fs.existsSync(cli)) throw new Error('auth-bot CLI chưa build: ' + cli);
     const child = spawn(process.execPath, [cli, suite, '--site', sites.join(',').toLowerCase() === 'all' ? 'all' : sites.join(','), '--parallel'], { cwd: path.dirname(path.dirname(cli)), detached: true, stdio: 'ignore', windowsHide: true });
     child.unref();
@@ -1029,6 +2179,18 @@ function dashboardAction(o = {}) {
     const q = answerQuestion(reportDir(String(o.id)), String(o.file), o.line, o.text);
     log(String(o.id), `dashboard: answer saved (${o.file}:${o.line})`);
     return { message: `Đã lưu câu trả lời cho #${o.id}: ${q.q.slice(0, 80)}` };
+  }
+  if (o.action === 'auto-decide-questions') {
+    if (!idOk(o.id)) throw new Error('ID task không hợp lệ');
+    const cleanId = String(o.id).replace(/^#/, '');
+    const res = autoResolveQuestions(reportDir(cleanId), { pacxRoot: PACX, id: cleanId, markApplied: true });
+    log(cleanId, `dashboard: auto-decided ${res.resolvedCount} open question(s)`);
+    return {
+      resolvedCount: res.resolvedCount,
+      message: res.resolvedCount
+        ? `Bot đã tự quyết xong ${res.resolvedCount} câu hỏi của #${cleanId} theo giả định chuẩn QA.`
+        : `#${cleanId} không còn câu hỏi mở nào cần chốt.`,
+    };
   }
   if (o.action === 'apply-answers') {
     if (!idOk(o.id)) throw new Error('ID task không hợp lệ');
@@ -1051,9 +2213,22 @@ function dashboardAction(o = {}) {
   }
   if (o.action === 'stop') {
     if (!idOk(o.id)) throw new Error('ID task không hợp lệ');
-    fs.writeFileSync(stopFlag(String(o.id)), now());
-    log(String(o.id), 'dashboard: STOP flag set');
-    return { message: `Đã đặt cờ dừng cho #${o.id}: các sub agent đang chạy sẽ bị tắt trong vài giây.` };
+    const cleanId = String(o.id).replace(/^#/, '');
+    fs.writeFileSync(stopFlag(cleanId), now());
+    let cleanedOrphans = 0;
+    if (fs.existsSync(stateFile(cleanId))) {
+      const t = loadTask(cleanId);
+      for (const j of Object.values(t.jobs || {})) {
+        if ((j.status === 'RUNNING' || j.status === 'QUEUED') && (!j.pid || !pidAlive(j.pid))) {
+          j.status = 'STOPPED';
+          j.endedAt = now();
+          cleanedOrphans++;
+        }
+      }
+      if (cleanedOrphans) saveTask(t);
+    }
+    log(cleanId, `dashboard: STOP flag set${cleanedOrphans ? ` (cleaned ${cleanedOrphans} orphan job)` : ''}`);
+    return { message: cleanedOrphans ? `Đã đặt cờ dừng và dọn ${cleanedOrphans} tiến trình mồ côi của #${cleanId}.` : `Đã đặt cờ dừng cho #${cleanId}: các sub agent đang chạy sẽ bị tắt trong vài giây.` };
   }
   if (o.action === 'abort') {
     if (!idOk(o.id)) throw new Error('ID task không hợp lệ');
@@ -1065,12 +2240,8 @@ function dashboardAction(o = {}) {
     const ids = [...new Set(rawIds.map((x) => String(x ?? '').replace(/^#/, '')))].filter(idOk);
     if (!ids.length) throw new Error('Cần cung cấp ít nhất một ID task hợp lệ');
     const purgePacx = Boolean(o.purgePacx);
-    let totalRemoved = 0;
-    for (const id of ids) {
-      const removed = deleteTaskFilesNow(id, purgePacx);
-      totalRemoved += removed.length;
-    }
-    return { message: `Đã xóa hoàn toàn dữ liệu của ${ids.length} task (${ids.map((x) => '#' + x).join(', ')}) khỏi máy.` };
+    for (const id of ids) deleteTaskFilesNow(id, { purgePacx, purgeReports: true });
+    return { message: `Đã dọn report, state và log của ${ids.length} task (${ids.map((x) => '#' + x).join(', ')}) khỏi máy & Firestore (script task nếu có vẫn được giữ nguyên).` };
   }
   if (o.action === 'delete-closed' || o.action === 'delete-all-closed') {
     const tasks = listTasks();
@@ -1078,9 +2249,55 @@ function dashboardAction(o = {}) {
     if (!closedIds.length) return { message: 'Không có task nào đang ở trạng thái CLOSED / DONE để xóa.' };
     const purgePacx = Boolean(o.purgePacx);
     for (const id of closedIds) {
-      deleteTaskFilesNow(id, purgePacx);
+      deleteTaskFilesNow(id, { purgePacx, purgeReports: true });
     }
-    return { message: `Đã xóa sạch toàn bộ ${closedIds.length} task đã CLOSED (${closedIds.map((x) => '#' + x).join(', ')}) khỏi máy.` };
+    return { message: `Đã dọn report, state và log của ${closedIds.length} task đã CLOSED (${closedIds.map((x) => '#' + x).join(', ')}) khỏi máy & Firestore (script task nếu có vẫn được giữ nguyên).` };
+  }
+  if (o.action === 'delete-report') {
+    const target = String(o.target || '').toLowerCase();
+    const suiteFileMap = {
+      unit: 'unit-latest',
+      api: 'api-latest',
+      perf: 'perf-latest',
+      security: 'security-latest',
+      'minor-issue': 'minor-issue',
+    };
+    if (suiteFileMap[target]) {
+      const docId = suiteFileMap[target];
+      const f = path.join(RUN, 'state', 'automation', `${docId}.json`);
+      if (fs.existsSync(f)) { try { fs.unlinkSync(f); } catch {} }
+      if (target === 'minor-issue' && PACX) {
+        const miDir = path.join(PACX, 'outputs', 'reports', 'minor-issue');
+        if (fs.existsSync(miDir)) {
+          for (const item of fs.readdirSync(miDir)) {
+            if (/^minor-issue-.*\.(md|json)$/i.test(item)) { try { fs.unlinkSync(path.join(miDir, item)); } catch {} }
+          }
+        }
+      }
+      queueFirestoreDelete('qa_automation', docId, { runDir: RUN, rootDir: HERE });
+      log('report', `dashboard: deleted report ${docId}`);
+      return { message: `Đã xóa báo cáo "${target}" khỏi dashboard và Cloud Firestore.` };
+    }
+    if (target === 'task-spec') {
+      const cleanId = String(o.id || '').replace(/^#/, '');
+      if (!isTaskId(cleanId)) throw new Error('ID task không hợp lệ');
+      clearTaskSpecReport(PACX, RUN, cleanId);
+      log(cleanId, 'dashboard: cleared task-spec report (script kept)');
+      return { message: `Đã xóa báo cáo chạy script của task #${cleanId} (thư mục script tests/tasks/${cleanId} vẫn giữ nguyên).` };
+    }
+    throw new Error('target báo cáo phải là unit, api, perf, security, minor-issue hoặc task-spec');
+  }
+  if (o.action === 'delete-task-spec') {
+    const cleanId = String(o.id || '').replace(/^#/, '');
+    if (!isTaskId(cleanId)) throw new Error('ID task không hợp lệ');
+    const res = deleteTaskSpec(PACX, RUN, cleanId);
+    log(cleanId, `dashboard: deleted task-spec folder (${res.deletedScript ? 'removed' : 'missing'})`);
+    return {
+      ...res,
+      message: res.deletedScript
+        ? `Đã xóa vĩnh viễn thư mục script tests/tasks/${cleanId} và lịch sử chạy của task #${cleanId}.`
+        : `Đã dọn lịch sử script của task #${cleanId} (không thấy thư mục tests/tasks/${cleanId}).`,
+    };
   }
   if (o.action === 'set-ai') {
     const local = readJson(localFile, {});
@@ -1113,6 +2330,23 @@ function dashboardAction(o = {}) {
       }
       local.assign ??= {};
       const parsedSpec = spec.includes(',') ? spec.split(',').map((s) => s.trim()).filter(Boolean) : spec;
+      const primarySpec = Array.isArray(parsedSpec) ? parsedSpec[0] : parsedSpec;
+      const geminiAllowed = new Set(ai.geminiKinds || []);
+      if (k === 'all' && /^gemini:/i.test(primarySpec || '')) {
+        let gemCount = 0;
+        for (const targetKind of kinds) {
+          if (geminiAllowed.has(targetKind)) {
+            local.assign[targetKind] = parsedSpec;
+            gemCount++;
+          } else {
+            delete local.assign[targetKind];
+          }
+        }
+        writeJson(localFile, local);
+        try { ai = loadAi(HERE, argv); } catch {}
+        log('ai', `dashboard: set AI all non-browser Gemini-capable (${gemCount}) = ${spec}; kept Chrome kinds on profile`);
+        return { message: `Đã đặt ${gemCount} module/bước không cần Chrome sang "${spec}" (các bước trình duyệt Chrome giữ Claude theo profile "${ai.profileName}").` };
+      }
       for (const targetKind of k === 'all' ? kinds : [k]) {
         local.assign[targetKind] = parsedSpec;
       }
@@ -1139,7 +2373,7 @@ function dashboardAction(o = {}) {
     dashBgTasks.set(o.action, entry);
     fetch(`http://127.0.0.1:3000/api/smoke?mode=${mode}`, { method: 'POST', headers: { 'x-pacx-dash': '1' }, signal: AbortSignal.timeout(2500) })
       .catch(() => {
-        const authCli = path.join(cfg.authBot?.root || 'S:\\pacx-auth-bot', cfg.authBot?.cli || 'dist/cli.js');
+        const authCli = path.join(cfg.authBot?.root || 'S:\\work-space\\pacx-auth-bot', cfg.authBot?.cli || 'dist/cli.js');
         if (fs.existsSync(authCli)) {
           const cliArgs = mode === 'full' ? [authCli, 'matrix', '--site', 'all', '--parallel'] : [authCli, 'smoke', '--site', 'all', '--flows', 'login,cart', '--parallel'];
           const child = spawn(process.execPath, cliArgs, { cwd: path.dirname(path.dirname(authCli)), detached: true, stdio: 'ignore', windowsHide: true });
@@ -1150,10 +2384,60 @@ function dashboardAction(o = {}) {
     log('smoke', `dashboard: triggered ${mode}`);
     return { message: mode === 'full' ? 'Đã kích hoạt Full Smoke Matrix 4 Sites (Login+Đăng ký+Pay + Regression)...' : 'Đã kích hoạt Smoke Nhanh + Regression Specs cho 4 Sites...' };
   }
+  if (o.action === 'open-pacx-chrome') {
+    const busyMsg = isBgBusy('open-pacx-chrome', 4000);
+    if (busyMsg) return { message: busyMsg };
+    return (async () => {
+      const desk = await getWindowsDesktopName();
+      if (desk && !/^default$/i.test(desk)) {
+        return {
+          sandboxed: true,
+          message: `⚠️ Bot dashboard đang chạy trong desktop ẩn (${desk}), nên cửa sổ Chrome mở từ nút này sẽ không hiện ra màn hình thật. Hãy nhấn Win+R (hoặc mở CMD) chạy: S:\\work-space\\pacx-qa-workspace\\start-all-bots.cmd (để chuyển bot ra màn hình thật), hoặc mở thẳng S:\\JOB\\PACX\\PACX\\tools\\pacx-chrome.cmd`,
+        };
+      }
+      let sheetUrl = 'https://www.sg.net/pacx/';
+      try {
+        const lm = fs.readFileSync(path.join(PACX, 'config', 'links.md'), 'utf8');
+        const m = /https:\/\/docs\.google\.com\/spreadsheets\/d\/[^\s)]+/.exec(lm);
+        if (m) sheetUrl = m[0];
+      } catch {}
+      try {
+        const r = await fetch('http://127.0.0.1:9222/json/list', { signal: AbortSignal.timeout(1200) });
+        if (r.ok) {
+          await fetch(`http://127.0.0.1:9222/json/new?${encodeURIComponent(sheetUrl)}`, { method: 'PUT', signal: AbortSignal.timeout(1500) }).catch(() => {});
+          log('chrome', `dashboard: opened Sheet tab in existing Chrome :9222`);
+          return { message: 'Chrome PACX-QA (:9222) đang mở sẵn — đã mở thêm tab Google Sheet để đăng nhập.' };
+        }
+      } catch {}
+
+      const chromeExe = 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe';
+      const userDataDir = path.join(process.env.LOCALAPPDATA || path.join(process.env.USERPROFILE || '', 'AppData', 'Local'), 'PACX-QA-Chrome');
+      let child;
+      if (fs.existsSync(chromeExe)) {
+        child = spawn(chromeExe, [
+          `--user-data-dir=${userDataDir}`,
+          '--remote-debugging-port=9222',
+          '--no-first-run',
+          '--no-default-browser-check',
+          '--new-window',
+          sheetUrl,
+          'https://www.sg.net/pacx/',
+        ], { cwd: PACX, detached: true, stdio: 'ignore', windowsHide: false });
+      } else {
+        const cmdPath = path.join(PACX, 'tools', 'pacx-chrome.cmd');
+        if (!fs.existsSync(cmdPath)) throw new Error('Không thấy chrome.exe hoặc tools\\pacx-chrome.cmd trong ' + PACX);
+        child = spawn(process.env.ComSpec || 'cmd.exe', ['/c', cmdPath], { cwd: PACX, detached: true, stdio: 'ignore', windowsHide: false });
+      }
+      dashBgTasks.set('open-pacx-chrome', { at: Date.now(), pid: child.pid });
+      child.unref();
+      log('chrome', `dashboard: launched visible Chrome :9222 (${sheetUrl})`);
+      return { message: 'Đang mở cửa sổ Chrome PACX-QA (:9222) tới thẳng Google Sheet. Đăng nhập Google xong bấm Chạy lại (0 token).' };
+    })();
+  }
   if (o.action === 'accounts-check' || o.action === 'gateway-intel') {
     const busyMsg = isBgBusy(o.action, 15000);
     if (busyMsg) return { message: busyMsg };
-    const authRoot = cfg.authBot?.root || 'S:\\pacx-auth-bot';
+    const authRoot = cfg.authBot?.root || 'S:\\work-space\\pacx-auth-bot';
     const authCli = path.join(authRoot, cfg.authBot?.cli || 'dist/cli.js');
     if (!fs.existsSync(authCli)) throw new Error('Chưa build CLI của pacx-auth-bot');
     const child = spawn(process.execPath, [authCli, o.action], { cwd: authRoot, detached: true, stdio: 'ignore', windowsHide: true });
@@ -1164,7 +2448,7 @@ function dashboardAction(o = {}) {
   }
   if (o.action === 'storage-cleanup') {
     return (async () => {
-      const authRoot = cfg.authBot?.root || 'S:\\pacx-auth-bot';
+      const authRoot = cfg.authBot?.root || 'S:\\work-space\\pacx-auth-bot';
       const authCli = path.join(authRoot, cfg.authBot?.cli || 'dist/cli.js');
       const authUrl = (cfg.authBot?.url || 'http://127.0.0.1:3888').replace(/\/+$/, '');
       let res = null;
@@ -1233,11 +2517,420 @@ function dashboardAction(o = {}) {
     }
     return { message: `Đã xoá cache preflight (${cleared}) và chạy lại ${blocked.length} task đang BLOCKED: ${blocked.map((x) => '#' + x.id).join(', ')}.` };
   }
-  throw new Error('action phải là run, approve, stop, abort, delete, set-ai, smoke-quick, smoke-full, accounts-check, gateway-intel, storage-cleanup, retry-blocked, qa-suite, answer hoặc apply-answers');
+  if (o.action === 'watch-auto-ai') {
+    const cur = isWatchAutoAiEnabled();
+    const enabled = typeof o.enabled === 'boolean' ? o.enabled : !cur;
+    writeJson(watchPolicyFile(), { autoResumeAi: enabled, updatedAt: now() });
+    const flagOn = path.join(DIRS.state, 'WATCH_AUTO_AI_ON');
+    if (enabled) fs.writeFileSync(flagOn, now() + '\n');
+    else try { fs.unlinkSync(flagOn); } catch {}
+    const ready = readJson(path.join(DIRS.state, '_watch_ready.json'), null);
+    if (ready) writeJson(path.join(DIRS.state, '_watch_ready.json'), { ...ready, autoResumeAi: enabled });
+    log('watch', `dashboard: watch autoResumeAi -> ${enabled}`);
+    return {
+      autoResumeAi: enabled,
+      message: enabled
+        ? 'Đã BẬT tự động chạy AI (Opus/Sonnet) khi Watch phát hiện task sẵn sàng.'
+        : 'Đã TẮT tự động chạy AI trong Watch — chỉ quét Playwright 0 token và chờ bạn bấm Chạy.',
+    };
+  }
+  if (o.action === 'test-ai') {
+    return (async () => {
+      const out = {};
+      const runProbeTree = (cmdLine, stdinText, timeoutMs) => new Promise((resolve) => {
+        const child = spawn(cmdLine, { shell: true, windowsHide: true });
+        let stdout = '';
+        let stderr = '';
+        let timedOut = false;
+        child.stdout?.on('data', (d) => { stdout += String(d); });
+        child.stderr?.on('data', (d) => { stderr += String(d); });
+        try { child.stdin?.end(stdinText); } catch {}
+        const tm = setTimeout(() => { timedOut = true; killTree(child.pid); }, timeoutMs);
+        child.on('close', (status) => { clearTimeout(tm); resolve({ status, stdout, stderr, timedOut }); });
+        child.on('error', (err) => { clearTimeout(tm); resolve({ status: null, stdout, stderr: `${stderr}\n${err?.message || ''}`, timedOut }); });
+      });
+      for (const [name, P] of Object.entries(ai.providers || {})) {
+        const vr = spawnSync(`${q(P.bin)} --version`, { shell: true, encoding: 'utf8', timeout: 15000, windowsHide: true });
+        const ver = (vr.stdout || '').trim() || (vr.stderr || '').trim().split(/\r?\n/)[0] || '';
+        if (vr.status !== 0) {
+          const patch = { ok: false, version: ver, error: `CLI chưa sẵn sàng (exit ${vr.status})`, at: now() };
+          out[name] = patch;
+          recordAiProbe(name, patch);
+          continue;
+        }
+        if (P.type === 'gemini' && o.probeAuth !== false) {
+          const localVals = Object.values(ai.local?.assign || {}).flat().map(String);
+          const profVals = Object.values(ai.profile?.assign || {}).flat().map(String);
+          const foundGem = [...localVals, ...profVals].find((s) => /^gemini:[a-zA-Z0-9._-]+$/.test(s));
+          const probeModel = /^[a-zA-Z0-9._-]+$/.test(String(o.model || '')) ? String(o.model) : (foundGem ? foundGem.slice(7) : (P.defaultModel || 'pro'));
+          const pr = await runProbeTree(`${q(P.bin)} -m ${probeModel} --approval-mode plan ${(P.extraArgs || []).join(' ')} -p "Reply OK"`, 'ping\n', 30000);
+          const combined = `${pr.stderr || ''}\n${pr.stdout || ''}`;
+          const keyErrLine = combined.split(/\r?\n/).find((l) => /TerminalQuotaError:|ModelNotFoundError:|Please set an Auth method|API key not valid|Quota exceeded|limit:\s*0/i.test(l));
+          const isTimeout = pr.timedOut || (pr.status == null && !keyErrLine);
+          const rawMsg = (keyErrLine || combined.split(/\r?\n/).filter((l) => l.trim() && !/Warning: 256-color|Ripgrep is not available|Skill ".*is overriding/i.test(l)).slice(-2).join(' | ')).trim();
+          const msg = isTimeout
+            ? `Quá thời gian 30s (${probeModel} không phản hồi — thường do dính 429 hết quota Free Tier đang tự retry)`
+            : rawMsg;
+          const ok = pr.status === 0 && !pr.timedOut;
+          const patch = { ok, model: probeModel, version: ver, exit: pr.status, error: ok ? null : (msg || `exit ${pr.status}`).slice(0, 240), at: now() };
+          out[name] = patch;
+          recordAiProbe(name, patch);
+        } else {
+          const patch = { ok: true, version: ver, error: null, at: now() };
+          out[name] = patch;
+          recordAiProbe(name, patch);
+        }
+      }
+      const summary = Object.entries(out).map(([n, s]) => `${n}: ${s.ok ? 'OK (' + s.version + ')' : 'LỖI - ' + s.error}`).join(' | ');
+      log('ai', `dashboard: test-ai -> ${summary}`);
+      return { providers: out, message: summary };
+    })();
+  }
+  if (o.action === 'scan-now') {
+    const busyMsg = isBgBusy('scan-now', 10000);
+    if (busyMsg) return { message: busyMsg };
+    dashBgTasks.set('scan-now', { at: Date.now(), pid: process.pid });
+    return (async () => {
+      await autoOnce(cfg.defaultSite, { fromWatch: true, autoAi: false });
+      const ready = readJson(path.join(DIRS.state, '_watch_ready.json'), {});
+      const rCount = (ready.resume || []).length;
+      const rtCount = (ready.retest || []).length;
+      return {
+        ready,
+        message: `Quét Playwright (0 token AI) hoàn tất: ${rCount} task sẵn sàng chạy, ${rtCount} task chờ retest.`,
+      };
+    })();
+  }
+  if (o.action === 'doc-scan') {
+    const cur = loadDocPlan();
+    if (cur.scanning && cur.scanPid && pidAlive(cur.scanPid)) {
+      return { message: `Đang quét code & Staging (PID ${cur.scanPid}) — vui lòng chờ giây lát.` };
+    }
+    const targetSite = siteOk(String(o.site || '').toUpperCase()) ? String(o.site).toUpperCase() : cfg.defaultSite;
+    saveDocPlan({ ...cur, scanning: true, scanError: null, scanStartedAt: now() });
+    const pid = spawnSession('_docscan', ['doc-scan', '--site', targetSite]);
+    log('doc-scan', `dashboard: started doc-scan on ${targetSite} (pid ${pid})`);
+    return { message: `Đang chạy quét code (staging & main) + Trang Staging (${targetSite}) + Google Doc (PID ${pid})...` };
+  }
+  if (o.action === 'doc-toggle') {
+    const cur = loadDocPlan();
+    cur.items = Array.isArray(cur.items) ? cur.items : [];
+    const sub = String(o.subaction || 'update-item');
+    if (sub === 'select-all') {
+      const ck = Boolean(o.checked);
+      for (const it of cur.items) {
+        if (it.status !== 'DONE' && it.status !== 'RUNNING') it.checked = ck;
+      }
+      saveDocPlan(cur);
+      return { message: ck ? 'Đã tích chọn toàn bộ mục Doc.' : 'Đã bỏ chọn toàn bộ mục Doc.' };
+    }
+    if (sub === 'add-item') {
+      const title = String(o.title || '').trim();
+      const docSection = cleanDocHeading(o.docSection);
+      if (!title) throw new Error('Cần nhập tiêu đề việc làm Doc');
+      const cid = `custom:${Date.now().toString(36)}`;
+      cur.items.unshift({
+        id: cid,
+        clusterKey: cid,
+        custom: true,
+        checked: true,
+        title,
+        changeType: 'UPDATE_SECTION',
+        docSection: docSection || `[MỤC MỚI ĐỀ XUẤT] ${title}`,
+        nextHeading: '',
+        docExcerpt: 'Mục Doc do Hugo thêm thủ công từ Dashboard.',
+        branchScope: 'manual (Hugo)',
+        areas: ['Manual'],
+        taskIds: [],
+        linkedTaskId: null,
+        csvSummary: 'Xác nhận thủ công bởi Hugo',
+        commitsStaging: [],
+        commitsMain: [],
+        routes: [],
+        files: [],
+        totalFiles: 0,
+        sourceSummary: String(o.sourceSummary || `Hugo requested Doc update: ${title}`),
+        stagingSummary: '',
+        editMode: o.editMode === 'replace' ? 'replace' : 'merge',
+        aiSpec: typeof o.aiSpec === 'string' ? o.aiSpec.trim() : '',
+        note: String(o.note || '').trim(),
+        status: 'PENDING_CONFIRM',
+        updatedAt: now(),
+      });
+      saveDocPlan(cur);
+      return { message: `Đã thêm mục Doc "${title}".` };
+    }
+    if (sub === 'remove-item') {
+      const idStr = String(o.id || '');
+      cur.items = cur.items.filter((x) => x.id !== idStr);
+      saveDocPlan(cur);
+      return { message: 'Đã xóa mục khỏi danh sách chờ xác nhận.' };
+    }
+    const target = cur.items.find((x) => x.id === String(o.id || ''));
+    if (!target) throw new Error('Không tìm thấy mục Doc trong danh sách');
+    if (sub === 'clear-error') {
+      if (target.status !== 'RUNNING' && target.status !== 'QUEUED') target.status = 'PENDING_CONFIRM';
+      target.lastError = null;
+      target.updatedAt = now();
+      saveDocPlan(cur);
+      return { message: `Đã đặt lại trạng thái chờ chạy cho "${target.title}".` };
+    }
+    if (sub === 'toggle-followup') {
+      const fid = String(o.fid || '').trim();
+      if (!fid) throw new Error('Thiếu mã điểm cần xác nhận (fid)');
+      const merged = readDocDraftFollowups(PACX, docItemSlug(target), target);
+      target.followups = merged.map((f) => (f.id === fid ? { ...f, checked: Boolean(o.checked) } : f));
+      target.updatedAt = now();
+      saveDocPlan(cur);
+      return { message: `Đã lưu xác nhận kiểm tra thêm cho "${target.title}".` };
+    }
+    if (typeof o.checked === 'boolean') target.checked = o.checked;
+    if (typeof o.docSection === 'string') target.docSection = cleanDocHeading(o.docSection);
+    if (o.editMode === 'merge' || o.editMode === 'replace') target.editMode = o.editMode;
+    if (typeof o.aiSpec === 'string') target.aiSpec = o.aiSpec.trim();
+    if (typeof o.note === 'string') target.note = o.note;
+    if (target.status === 'FAILED' && (o.editMode || o.aiSpec !== undefined || typeof o.docSection === 'string')) {
+      target.status = 'PENDING_CONFIRM';
+      target.lastError = null;
+    }
+    target.updatedAt = now();
+    saveDocPlan(cur);
+    return { message: `Đã lưu lựa chọn cho "${target.title}".` };
+  }
+  if (o.action === 'doc-confirm') {
+    const cur = loadDocPlan();
+    if (cur.batchRunning && cur.batchPid && pidAlive(cur.batchPid)) {
+      return { message: `Bot AI đang chạy viết Doc (PID ${cur.batchPid}) — vui lòng chờ hoàn tất hoặc bấm Dừng.` };
+    }
+    cur.items = Array.isArray(cur.items) ? cur.items : [];
+    const updates = o.updates && typeof o.updates === 'object' ? o.updates : {};
+    for (const [uid, u] of Object.entries(updates)) {
+      const it = cur.items.find((x) => x.id === uid);
+      if (!it || !u || typeof u !== 'object') continue;
+      if (typeof u.checked === 'boolean') it.checked = u.checked;
+      if (typeof u.docSection === 'string') it.docSection = cleanDocHeading(u.docSection);
+      if (u.editMode === 'merge' || u.editMode === 'replace') it.editMode = u.editMode;
+      if (typeof u.aiSpec === 'string') it.aiSpec = u.aiSpec.trim();
+      if (typeof u.note === 'string') it.note = u.note;
+      if (u.followups && typeof u.followups === 'object') {
+        const merged = readDocDraftFollowups(PACX, docItemSlug(it), it);
+        it.followups = merged.map((f) => (Object.prototype.hasOwnProperty.call(u.followups, f.id) ? { ...f, checked: Boolean(u.followups[f.id]) } : f));
+      }
+    }
+    const reqIds = Array.isArray(o.ids) && o.ids.length
+      ? o.ids.map(String)
+      : cur.items.filter((x) => x.checked).map((x) => x.id);
+    const validIds = reqIds.filter((idStr) => cur.items.some((x) => x.id === idStr));
+    if (!validIds.length) throw new Error('Chưa tích chọn mục Doc nào để AI chạy');
+    const applyMode = o.applyMode === 'draft-only' ? 'draft-only' : 'live';
+    const resumeMode = Boolean(o.resume);
+    const followupMode = Boolean(o.followup);
+    const targetSite = siteOk(String(o.site || '').toUpperCase()) ? String(o.site).toUpperCase() : cfg.defaultSite;
+    for (const vid of validIds) {
+      const it = cur.items.find((x) => x.id === vid);
+      if (it) {
+        it.checked = true;
+        it.status = 'QUEUED';
+        it.lastError = null;
+        it.updatedAt = now();
+      }
+    }
+    cur.batchRunning = true;
+    cur.applyMode = applyMode;
+    try { fs.unlinkSync(docBatchStopFile()); } catch {}
+    saveDocPlan(cur);
+    const pid = spawnSession('_docbatch', [
+      'doc-batch',
+      ...(applyMode === 'draft-only' ? ['--draft-only'] : []),
+      ...(resumeMode ? ['--resume'] : []),
+      ...(followupMode ? ['--followup'] : []),
+      '--site',
+      targetSite,
+      ...validIds,
+    ]);
+    log('doc-batch', `hugo confirmed ${validIds.length} doc item(s), mode=${applyMode}, resume=${resumeMode}, followup=${followupMode}, site=${targetSite}, pid=${pid}`);
+    return {
+      message: followupMode
+        ? `AI đang kiểm tra & hoàn thiện các điểm đã tích trên Doc cho ${validIds.length} mục (PID ${pid}).`
+        : resumeMode
+          ? `Đang chạy tiếp phần chưa đăng lên Google Doc cho ${validIds.length} mục đã chọn (PID ${pid}).`
+          : `Hugo đã xác nhận ${validIds.length} mục làm Doc (${applyMode === 'draft-only' ? 'chỉ soạn Draft' : 'cập nhật thẳng Google Doc'}). Bot AI đang tự động chạy (PID ${pid}).`,
+    };
+  }
+  if (o.action === 'doc-stop') {
+    fs.writeFileSync(docBatchStopFile(), now());
+    const cur = loadDocPlan();
+    if (cur.batchPid && pidAlive(cur.batchPid)) { try { killTree(cur.batchPid); } catch {} }
+    cur.batchRunning = false;
+    cur.batchPid = null;
+    for (const it of cur.items || []) {
+      if (it.status === 'QUEUED' || it.status === 'RUNNING') it.status = 'STOPPED';
+      const slug = docItemSlug(it);
+      if (fs.existsSync(stateFile(slug))) {
+        const stDoc = loadTask(slug);
+        for (const j of Object.values(stDoc.jobs || {})) {
+          if (j.status === 'RUNNING' || j.status === 'QUEUED') {
+            if (j.pid) { try { killTree(j.pid); } catch {} }
+            j.status = 'STOPPED';
+            j.endedAt = j.endedAt || now();
+          }
+        }
+        if (stDoc.stage && !/^(DONE|CLOSED)$/i.test(stDoc.stage)) stDoc.stage = 'STOPPED';
+        saveTask(stDoc);
+      }
+    }
+    saveDocPlan(cur);
+    log('doc-batch', 'dashboard: Hugo stopped doc-batch');
+    return { message: 'Đã dừng hàng đợi viết Doc của AI.' };
+  }
+  if (o.action === 'run-task-spec') {
+    const tid = String(o.id || '').replace(/^#/, '');
+    if (!isTaskId(tid)) throw new Error('ID task không hợp lệ');
+    const busyKey = `auto-test:task:${tid}`;
+    const busyMsg = isBgBusy(busyKey, 8000);
+    if (busyMsg) return { message: busyMsg };
+    const args = ['auto-test', 'task', '--id', tid, '--site', String(o.sites || 'SG').toUpperCase().replace(/[^A-Z,]/g, '')];
+    if (o.live) args.push('--live');
+    if (o.retest) args.push('--retest');
+    if (o.noEvidence) args.push('--no-evidence');
+    if (o.grep) args.push('--grep', String(o.grep).trim().slice(0, 120));
+    const pid = spawnSession(`_task_${tid}`, args);
+    dashBgTasks.set(busyKey, { at: Date.now(), pid });
+    log('auto-test', `dashboard: started task script #${tid} (pid ${pid})`);
+    return { message: `Đang chạy script test riêng của task #${tid} (PID ${pid})...` };
+  }
+  if (o.action === 'auto-test') {
+    const suite = String(o.suite || '').toLowerCase();
+    if (!['unit', 'api', 'perf', 'security', 'security-ai'].includes(suite)) {
+      throw new Error('suite phải là unit, api, perf, security hoặc security-ai');
+    }
+    const statusKey = suite === 'security-ai' ? 'securityAi' : suite;
+    const busyMsg = isBgBusy(`auto-test:${suite}`, 8000);
+    if (busyMsg) return { message: busyMsg };
+    const args = ['auto-test', suite];
+    const targetSite = String(o.site || cfg.defaultSite).toUpperCase();
+    if (targetSite === 'ALL' || siteOk(targetSite)) args.push('--site', targetSite);
+    if (o.target && /^(all|workspace|backend|api-public|storefront|portal|mixed|custom)$/.test(String(o.target))) args.push('--target', String(o.target));
+    if (o.scope) args.push('--scope', String(o.scope).trim().slice(0, 120));
+    if (o.mode && /^(baseline|load|stress|spike|soak)$/.test(String(o.mode))) args.push('--mode', String(o.mode));
+    if (o.url) args.push('--url', String(o.url).trim().slice(0, 480));
+    if (o.concurrency) args.push('--concurrency', String(Math.max(1, Math.min(100, Number(o.concurrency) || 10))));
+    if (o.duration) args.push('--duration', String(Math.max(2, Math.min(600, Number(o.duration) || 15))));
+    if (o.sla) args.push('--sla', String(Math.max(200, Math.min(30000, Number(o.sla) || 0))));
+    setSuiteRunningState(RUN, statusKey, { running: true, pid: process.pid, startedAt: now(), mode: o.mode || o.target || '' });
+    const pid = spawnSession(`_auto_${suite}`, args);
+    dashBgTasks.set(`auto-test:${suite}`, { at: Date.now(), pid });
+    log('auto-test', `dashboard: started ${suite} (pid ${pid})`);
+    const names = { unit: 'Unit Test (Workspace + Backend Jest)', api: 'API Automation (pacx-auth-bot api-core)', perf: 'Performance / Load / Stress (Staging)', security: 'Security Baseline (Headers & CORS · 0 token)', 'security-ai': 'Cloudflare Security Skill Audit (AI)' };
+    return { message: `Đang chạy ${names[suite]} (PID ${pid})...` };
+  }
+  if (o.action === 'save-smoke-baseline') {
+    const authRoot = cfg.authBot?.root || 'S:\\work-space\\pacx-auth-bot';
+    const rep = saveSmokeBaseline(authRoot, RUN, o.note || '');
+    log('smoke', `dashboard: saved smoke baseline (${rep.totalNonPass} known items)`);
+    return { message: `Đã xác nhận ${rep.totalNonPass} ô chưa PASS làm Baseline Chuẩn (các lần chạy sau sẽ tách riêng lỗi mới phát sinh).` };
+  }
+  if (o.action === 'clear-smoke-baseline') {
+    clearSmokeBaseline(RUN);
+    log('smoke', 'dashboard: cleared smoke baseline');
+    return { message: 'Đã xóa Baseline Chuẩn đã lưu.' };
+  }
+  if (o.action === 'open-mongo-tunnel') {
+    return (async () => {
+      const res = await ensureMongoTestTunnel(RUN, { pacxRoot: PACX });
+      await refreshDaemonProbes().catch(() => {});
+      log('auto-test', `dashboard: mongo ssh tunnel localPort=${res.localPort} active=${res.active} started=${res.started}`);
+      return {
+        tunnel: res,
+        message: res.started
+          ? `Đã mở SSH tunnel cổng :${res.localPort} tới DB test thành công.`
+          : `SSH tunnel cổng :${res.localPort} đang sẵn sàng.`,
+      };
+    })();
+  }
+  if (o.action === 'set-pipeline') {
+    const mode = String(o.mode || '').toLowerCase();
+    if (!['fast', 'full'].includes(mode)) throw new Error('pipeline mode phải là fast hoặc full');
+    const cfgPath = path.join(HERE, 'config', 'bot.json');
+    const liveCfg = readJson(cfgPath, cfg);
+    liveCfg.pipelineMode = mode;
+    writeJson(cfgPath, liveCfg);
+    cfg.pipelineMode = mode;
+    log('pipeline', `dashboard: switched pipelineMode -> ${mode}`);
+    return {
+      pipelineMode: mode,
+      message: mode === 'fast'
+        ? 'Đã chuyển luồng chạy task sang NHANH (5–7 bước gọn, gộp phân tích & viết case 1 lượt, bỏ review AI thừa).'
+        : 'Đã chuyển luồng chạy task sang ĐẦY ĐỦ (~20 bước, tách 3 analyze + 3 cases + review AI độc lập).',
+    };
+  }
+  if (o.action === 'auto-schedule') {
+    const liveCfg = readJson(path.join(HERE, 'config', 'bot.json'), cfg);
+    const saved = saveAutomationSchedule(RUN, {
+      enabled: Boolean(o.enabled),
+      days: Array.isArray(o.days) ? o.days : undefined,
+      startHour: o.startHour,
+      endHour: o.endHour,
+      intervalMinutes: o.intervalMinutes,
+      site: o.site,
+      suites: Array.isArray(o.suites) ? o.suites : undefined,
+    }, liveCfg);
+    log('auto-test', `dashboard: schedule updated (enabled=${saved.enabled}, days=${saved.days.join(',')}, ${saved.startHour}-${saved.endHour}h, every ${saved.intervalMinutes}m, suites=${saved.suites.join(',')})`);
+    return {
+      schedule: saved,
+      message: saved.enabled
+        ? `Đã BẬT lịch tự chạy [${saved.suites.join(', ')}] mỗi ${saved.intervalMinutes} phút (${saved.startHour}:00-${saved.endHour}:00 UTC+${saved.utcOffsetHours}).`
+        : 'Đã lưu cấu hình lịch chạy (đang TẮT tự chạy định kỳ).',
+    };
+  }
+  if (o.action === 'minor-issue-scan') {
+    const rawSites = Array.isArray(o.sites) && o.sites.length
+      ? o.sites
+      : String(o.site || 'SG,MY,TH,PH').split(/[\s,]+/).filter(Boolean);
+    const sites = [...new Set(rawSites.map((s) => String(s).toUpperCase()))];
+    if (!sites.length || !sites.every(siteOk)) throw new Error('Các site phải thuộc SG, MY, TH, PH');
+    const busyMsg = isBgBusy('minor-issue-scan', 15000);
+    if (busyMsg) return { message: busyMsg };
+    const writeSheet = o.writeSheet !== false;
+    const scanMode = String(o.scanMode || 'deep-safe');
+    const tabName = String(o.tabName || formatMinorIssueTabName()).trim();
+    const args = [path.join(HERE, 'bot.mjs'), 'minor-issue', '--site', sites.join(',')];
+    if (!writeSheet) args.push('--no-sheet');
+    if (o.includeStatic === false) args.push('--no-static');
+    if (o.includeWeb === false || scanMode === 'static-only') args.push('--no-web');
+    if (scanMode === 'static-only') {
+      args.push('--no-security', '--no-flows');
+    } else if (scanMode === 'crawl-only') {
+      args.push('--flows-mode', 'latest');
+    } else if (scanMode === 'deep-full') {
+      args.push('--full-e2e');
+    } else {
+      args.push('--flows-mode', String(o.flowsMode || 'safe'));
+    }
+    const child = spawn(process.execPath, args, { cwd: HERE, env: process.env, detached: true, stdio: 'ignore', windowsHide: true });
+    child.unref();
+    dashBgTasks.set('minor-issue-scan', { at: Date.now(), pid: child.pid });
+    log('minor-issue', `dashboard: scan [${sites.join(',')}] mode=${scanMode} tab="${tabName}" sheet=${writeSheet} (pid ${child.pid})`);
+    return {
+      tabName,
+      message: `Đang quét sâu toàn dự án (${scanMode}) trên [${sites.join(', ')}]${writeSheet ? ` và xuất ra tab "${tabName}" trên Google Sheet` : ''} (pid ${child.pid}).`,
+    };
+  }
+  if (o.action === 'db-sync') {
+    return (async () => {
+      const res = await syncAllToFirestore({ qaRoot: HERE, runDir: RUN, pacxRoot: PACX });
+      log('firebase-db', `dashboard: sync synced=${res.synced} errors=${res.errors.length} project=${res.projectId}`);
+      return {
+        ...res,
+        message: `Đã đồng bộ ${res.synced} document lên Firebase Firestore (${res.projectId})${res.errors.length ? ` · ${res.errors.length} lỗi` : ''}.`,
+      };
+    })();
+  }
+  throw new Error('action phải là run, retest, approve, stop, abort, delete, delete-closed, delete-report, delete-task-spec, set-ai, test-ai, doc-scan, doc-toggle, doc-confirm, doc-stop, watch-auto-ai, scan-now, smoke-quick, smoke-full, auto-test, minor-issue-scan, auto-schedule, save-smoke-baseline, clear-smoke-baseline, accounts-check, gateway-intel, storage-cleanup, retry-blocked, qa-suite, db-sync, answer hoặc apply-answers');
 }
 const dashCtx = () => {
   try { ai = loadAi(HERE, argv); } catch {}
-  return { HERE, RUN, cfg, listTasks, readPacxLock, pidAlive, profileName: ai.profileName, act: dashboardAction };
+  return { HERE, RUN, cfg, listTasks, readPacxLock, pidAlive, profileName: ai.profileName, isWatchAutoAiEnabled, act: dashboardAction };
 };
 
 const rawSite = flag('site') || cfg.defaultSite;
@@ -1246,7 +2939,7 @@ const validSites = parsedSites.filter((s) => ['SG', 'MY', 'TH', 'PH'].includes(s
 const site = validSites.length ? validSites.join(', ') : cfg.defaultSite;
 function backupOpts() { return { ...DEFAULT_BACKUP, ...(cfg.backup || {}) }; }
 function backupPaths() {
-  return { qaRoot: HERE, runDir: RUN, authRoot: cfg.authBot?.root || 'S:\\pacx-auth-bot', trelloRoot: process.env.PACX_BOT_TRELLOBOT || 'S:\\trello-claude-bot' };
+  return { qaRoot: HERE, runDir: RUN, authRoot: cfg.authBot?.root || 'S:\\work-space\\pacx-auth-bot', trelloRoot: process.env.PACX_BOT_TRELLOBOT || 'S:\\work-space\\trello-claude-bot' };
 }
 function printBackup(r) {
   console.log(`backup ${r.at}: ${r.copied} file -> ${r.dir} | commit ${r.commit || '(không đổi)'} | push ${r.push}`);
@@ -1265,50 +2958,160 @@ function nightlyBackup() {
   child.on('close', (code) => log('backup', (code === 0 ? '' : 'lỗi (exit ' + code + ') ') + (out.trim().split(/\r?\n/)[0] || '')));
 }
 
+/** Runs due 0-token Automation suites inside the watch loop according to `config/bot.json` & UI overrides. */
+function runScheduledAutomationTick() {
+  if (process.env.PACX_BOT_HOME) return;
+  const liveCfg = readJson(path.join(HERE, 'config', 'bot.json'), cfg);
+  const sched = loadAutomationSchedule(liveCfg, RUN);
+  const stPath = path.join(DIRS.state, 'automation', 'schedule-state.json');
+  const prevState = readJson(stPath, null);
+  const dueCheck = shouldRunScheduledAutomation(sched, prevState, Date.now());
+  if (!dueCheck.due) return;
+
+  const suites = (sched.suites || []).filter((s) => ['unit', 'api', 'security', 'perf'].includes(s));
+  if (!suites.length) return;
+  writeJson(stPath, { lastRunAt: now(), localIso: dueCheck.localIso, suites, site: sched.site });
+  log('auto-test', `scheduled run due (${dueCheck.localIso}): launching [${suites.join(', ')}] on site=${sched.site}`);
+  for (const s of suites) {
+    const args = ['auto-test', s, '--site', sched.site];
+    if (s === 'perf') args.push('--mode', 'load', '--concurrency', '5', '--duration', '4');
+    spawnSession(`_sched_${s}`, args);
+  }
+}
+
 if (cmd === 'run') {
   if (!positional.length) { console.error('usage: run <ID> [<ID> ...] [--site SG] [--from stage] [--profile p] [--ai kind=spec]'); process.exit(2); }
-  summary(await Promise.all(positional.map((id) => runTask(id, site, flag('from')))));
+  try { summary(await Promise.all(positional.map((id) => runTask(id, site, flag('from'))))); }
+  finally { await closeCachedCdp(); }
+} else if (cmd === 'intake') {
+  const [id] = positional;
+  if (!id) { console.error('usage: intake <ID> [--site SG] [--card-json <path>]'); process.exit(2); }
+  const cardJsonPath = flag('card-json');
+  const s = flag('site') ? site : taskSites(id, site);
+  const t0 = loadTask(id);
+  if (!t0.site) { t0.site = s; saveTask(t0); }
+  try {
+    const r = await runZeroTokenJob(id, 'plan-intake', ({ statusFile }) =>
+      runPlaywrightPlanIntake({
+        id, pacxRoot: PACX, taskDir: taskDir(id), reportDir: reportDir(id), runDir: RUN, statusFile,
+        cardJsonPath, authBotRoot: cfg.authBot?.root,
+      }), { browser: !cardJsonPath, timeoutMin: 5 });
+    const t = loadTask(id);
+    const prev = String(t.stage || '').toUpperCase();
+    if (r.status === 'DONE' && (!prev || ['NEW', 'PENDING', 'PLAN-INTAKE'].includes(prev) || prev.startsWith('BLOCKED'))) {
+      t.stage = 'INTAKE_READY';
+      t.message = 'Prepared 0-token intake (waiting for manual Run)';
+      saveTask(t);
+    }
+    summary([{ id, state: r.status, message: r.status === 'DONE' ? '0-token intake ready' : r.status }]);
+    if (r.status !== 'DONE') process.exitCode = 1;
+  } finally {
+    await closeCachedCdp();
+  }
 } else if (cmd === 'retest') {
   const [id, list] = positional;
   if (!id) { console.error('usage: retest <ID> [caseNo,caseNo]'); process.exit(2); }
-  summary([await runTask(id, site, null, { retest: true, cases: list ? list.split(',').map(Number) : [] })]);
+  try { summary([await runTask(id, site, null, { retest: true, cases: list ? list.split(',').map(Number) : [] })]); }
+  finally { await closeCachedCdp(); }
 } else if (cmd === 'answers') {
   const [id] = positional;
   if (!id) { console.error('usage: answers <ID>   (apply the answers of Hugo to the open questions, then retest the affected cases)'); process.exit(2); }
   const n = pendingAnswers(reportDir(id)).length;
   if (!n) { console.log(`#${id}: no new answers to apply (answer the questions on the dashboard first)`); process.exit(0); }
-  summary([await runTask(id, flag('site') ? site : taskSites(id, site), null, { answers: true })]);
+  try { summary([await runTask(id, flag('site') ? site : taskSites(id, site), null, { answers: true })]); }
+  finally { await closeCachedCdp(); }
 } else if (cmd === 'auto') {
-  summary(await autoOnce(site));
+  try { summary(await autoOnce(site, { autoAi: rest.includes('--scan-only') ? false : undefined })); }
+  finally { await closeCachedCdp(); }
 } else if (cmd === 'retry-blocked') {
   clearPreflightCache();
   const dismissed = getDismissedIds();
   const blocked = listTasks().filter((t) => !dismissed.has(String(t.id)) && String(t.stage || '').toUpperCase() === 'BLOCKED');
   if (!blocked.length) { console.log('No BLOCKED tasks to resume.'); process.exit(0); }
-  summary(await Promise.all(blocked.map((t) => runTask(String(t.id), t.site || site))));
+  try { summary(await Promise.all(blocked.map((t) => runTask(String(t.id), t.site || site)))); }
+  finally { await closeCachedCdp(); }
 } else if (cmd === 'watch') {
   const wl = path.join(DIRS.state, 'watch.lock');
   if (!tryTake(wl, 24 * 3600e3)) { console.error('another `bot watch` is already running'); process.exit(1); }
   process.on('exit', () => { try { fs.unlinkSync(wl); } catch {} });
-  process.on('SIGINT', () => process.exit(0));
+  process.on('SIGINT', async () => { await closeCachedCdp(); process.exit(0); });
   const every = (cfg.watch?.intervalMinutes || 30) * 60e3;
   // the live dashboard runs inside the watch process (skipped quietly if another one already serves the port)
   const dport = cfg.dashboard?.port || 3900;
   startDashboard(dashCtx(), dport, cfg.dashboard?.refreshSeconds || 3)
     .on('listening', () => log('watch', `dashboard: http://127.0.0.1:${dport}/`))
     .on('error', () => log('watch', `dashboard port ${dport} busy, not started here`));
-  log('watch', `started: every ${every / 60e3} min, days ${cfg.watch?.days}, ${cfg.watch?.startHour}:00-${cfg.watch?.endHour}:00 (UTC+${cfg.watch?.utcOffsetHours})`);
+  log('watch', `started: every ${every / 60e3} min, days ${cfg.watch?.days}, ${cfg.watch?.startHour}:00-${cfg.watch?.endHour}:00 (UTC+${cfg.watch?.utcOffsetHours}) | zero-token scan=${usePwScripts} autoResumeAi=${isWatchAutoAiEnabled()}`);
   for (;;) {
-    if (inWatchWindow()) { try { const res = await autoOnce(site); if (res.length) summary(res); } catch (e) { log('watch', `error ${e.message}`); } }
+    if (inWatchWindow()) { try { const res = await autoOnce(site, { fromWatch: true }); if (res.length) summary(res); } catch (e) { log('watch', `error ${e.message}`); } }
     else log('watch', 'outside working hours, sleeping');
     nightlyBackup();
+    runScheduledAutomationTick();
     fs.writeFileSync(wl, JSON.stringify({ pid: process.pid, at: Date.now() }));
     await sleep(every);
   }
+} else if (cmd === 'doc-scan') {
+  try {
+    const plan = await runDocScanCommand(site);
+    console.log(`doc-scan: ${(plan.items || []).length} items (staging ahead=${plan.scanMeta?.aheadCount}, main recent=${plan.scanMeta?.mainRecentCount}, stagingWeb=${plan.scanMeta?.stagingReachable})`);
+  } finally { await closeCachedCdp(); }
+} else if (cmd === 'doc-batch') {
+  if (!positional.length) { console.error('usage: doc-batch [--draft-only] [--resume] [--followup] [--site SG] <itemId...>'); process.exit(2); }
+  try { await runDocBatchCommand(positional, { targetSite: site, applyMode: rest.includes('--draft-only') ? 'draft-only' : 'live', resume: rest.includes('--resume'), followup: rest.includes('--followup') }); }
+  finally { await closeCachedCdp(); }
+} else if (cmd === 'auto-test') {
+  const [suite] = positional;
+  if (!['unit', 'api', 'perf', 'security', 'security-ai', 'task'].includes(String(suite || '').toLowerCase())) {
+    console.error('usage: auto-test <unit|api|perf|security|security-ai|task --id <taskId> [--live] [--retest] [--no-evidence] [--grep text]> [--site SG|ALL] [--target ...] [--scope regex] [--mode baseline|load|stress|spike|soak] [--url https://...] [--concurrency 10] [--duration 15] [--sla ms]');
+    process.exit(2);
+  }
+  const s = String(suite).toLowerCase();
+  const targetSite = flag('site') ? flag('site').toUpperCase() : cfg.defaultSite;
+  if (s === 'task') {
+    const res = await runTaskSpecSuite({ pacxRoot: PACX, runDir: RUN, id: flag('id'), sites: flag('site') || 'SG', live: rest.includes('--live'), retest: rest.includes('--retest'), noEvidence: rest.includes('--no-evidence'), grep: flag('grep') || '' });
+    const c = res.counts || {};
+    console.log(`auto-test task #${res.id}: passed=${c.passed ?? '?'} failed=${c.failed ?? '?'} blocked=${c.blocked ?? '?'} skipped=${c.skipped ?? '?'}${res.error ? ' | ' + res.error : ''}`);
+    if (res.exit) process.exitCode = 1;
+  } else if (s === 'unit') {
+    const res = await runUnitTestSuite({ qaRoot: HERE, pacxRoot: PACX, runDir: RUN, target: flag('target') || 'all', scope: flag('scope') || '' });
+    console.log(`auto-test unit: ${res.overall} | pass=${res.summary.passed} fail=${res.summary.failed} skip=${res.summary.skipped}`);
+    if (res.overall === 'FAIL') process.exitCode = 1;
+  } else if (s === 'api') {
+    const res = await runApiAutomationSuite({ authRoot: cfg.authBot?.root || 'S:\\work-space\\pacx-auth-bot', site: targetSite, runDir: RUN });
+    console.log(`auto-test api: ${res.overall} | checks=${res.summary.checksPassed}/${res.summary.checksTotal}`);
+    if (res.overall === 'FAIL') process.exitCode = 1;
+  } else if (s === 'perf') {
+    const res = await runPerfLoadStressSuite({
+      mode: flag('mode') || 'load',
+      site: targetSite,
+      targetKind: flag('target') || 'api-public',
+      targetUrl: flag('url') || '',
+      concurrency: Number(flag('concurrency')) || 10,
+      durationSec: Number(flag('duration')) || 15,
+      slaP95Ms: Number(flag('sla')) || 0,
+      runDir: RUN,
+    });
+    console.log(`auto-test perf (${res.mode}/${res.targetKind}): ${res.overall} | reqs=${res.summary.totalRequests} avgRps=${res.summary.avgRps} p95=${res.summary.worstP95Ms}ms err=${res.summary.errorRatePct}%`);
+    if (res.overall === 'FAIL') process.exitCode = 1;
+  } else if (s === 'security') {
+    const res = await runSecurityStaticAndHeadersSuite({ pacxRoot: PACX, runDir: RUN, site: targetSite, targetUrls: flag('url') ? [flag('url')] : [] });
+    console.log(`auto-test security: ${res.overall} | findings=${res.summary.total} (H:${res.summary.high} M:${res.summary.medium} L:${res.summary.low}) | cfSkill=${res.cloudflareSkillReady}`);
+  } else if (s === 'security-ai') {
+    const res = await runSecurityAuditAiJob({ targetSite, scope: flag('scope') || '' });
+    console.log(`auto-test security-ai: ${res.overall} | findings=${res.findingsCount} validatorOk=${res.validatorOk} dir=${res.outDir}`);
+    if (!res.validatorOk || res.jobStatus !== 'DONE') process.exitCode = 1;
+  }
+} else if (cmd === 'auto-decide') {
+  const [id] = positional;
+  if (!id) { console.error('usage: auto-decide <ID>'); process.exit(2); }
+  const cleanId = String(id).replace(/^#/, '');
+  const res = autoResolveQuestions(reportDir(cleanId), { pacxRoot: PACX, id: cleanId, markApplied: true });
+  console.log(`#${cleanId}: auto-decided ${res.resolvedCount} question(s).`);
 } else if (cmd === 'doc') {
   const [id, ...scope] = positional;
   if (!id || !scope.length) { console.error('usage: doc <ID> <section / scope Hugo assigns>   e.g. bot doc 350 "4.3 Domain renewal"'); process.exit(2); }
-  summary([await docTask(id, site, scope.join(' '))]);
+  try { summary([await docTask(id, site, scope.join(' '))]); }
+  finally { await closeCachedCdp(); }
 } else if (cmd === 'close') {
   const [id, ...reasonParts] = positional;
   if (!id) { console.error('usage: close <ID> [--force] [--include-local-evidence]   (--force closes mid-way without requiring Playbook 08)'); process.exit(2); }
@@ -1316,7 +3119,8 @@ if (cmd === 'run') {
     abortTaskNow(id, reasonParts.join(' '));
     console.log(`#${id}: force-closed mid-way -> CLOSED`);
   } else {
-    summary([await closeTask(id, site, rest.includes('--include-local-evidence'))]);
+    try { summary([await closeTask(id, site, rest.includes('--include-local-evidence'))]); }
+    finally { await closeCachedCdp(); }
   }
 } else if (cmd === 'abort') {
   const [id, ...reasonParts] = positional;
@@ -1362,6 +3166,28 @@ if (cmd === 'run') {
   try { if (!id) throw new Error('missing ID'); approveGate(id, what); }
   catch (e) { console.error(`usage: approve <ID> gate2|gap|review|gate5  (${e.message})`); process.exit(2); }
   console.log(`#${id}: ${what} recorded. Continue: node bot.mjs run ${id}`);
+} else if (cmd === 'minor-issue') {
+  const sitesArg = String(flag('site') || 'SG,MY,TH,PH').split(/[\s,]+/).map((x) => x.trim().toUpperCase()).filter(Boolean);
+  const flowsMode = rest.includes('--full-e2e')
+    ? 'full'
+    : (rest.includes('--no-flows') ? 'skip' : (flag('flows-mode') || flag('mode') || 'safe'));
+  const res = await runMinorIssueScanAndPublish({
+    pacxRoot: PACX,
+    authBotRoot: cfg.authBot?.root,
+    runDir: RUN,
+    sites: sitesArg,
+    includeStatic: !rest.includes('--no-static'),
+    includeWeb: !rest.includes('--no-web'),
+    includeSecurity: !rest.includes('--no-security'),
+    includeFlows: !rest.includes('--no-flows'),
+    includeMobile: !rest.includes('--no-mobile'),
+    flowsMode,
+    writeSheet: !rest.includes('--no-sheet'),
+    tabName: flag('tab') || formatMinorIssueTabName(),
+  });
+  console.log(`minor-issue [${res.tabName}]: total=${res.counts.total} (H:${res.counts.high} M:${res.counts.medium} L:${res.counts.low}) | sheet=${res.sheetStatus}${res.tabUrl ? ` | ${res.tabUrl}` : ''}`);
+  if (res.error) console.log(`  note: ${res.error}`);
+  await closeCachedCdp();
 } else if (cmd === 'quality') {
   // per-task quality report: results, techniques, API cases, lanes, AC x technique matrix, issues (lib/quality.mjs)
   const ids = positional.length ? positional : listTasks().map((t) => String(t.id));
@@ -1385,6 +3211,28 @@ if (cmd === 'run') {
   // nightly backup of non-secret data to the private repo (lib/backup.mjs); runs now
   try { const r = runBackup(backupPaths(), backupOpts()); recordBackup(RUN, new Date(Date.now() + 7 * 3600e3).toISOString().slice(0, 10), r); printBackup(r); }
   catch (e) { console.error('backup: ' + e.message); process.exit(1); }
+} else if (cmd === 'db') {
+  const [sub = 'status'] = positional;
+  try {
+    if (sub === 'status') {
+      const st = await checkFirestoreHealth({ rootDir: HERE, runDir: RUN });
+      const info = readFirebaseDbStatus(RUN, HERE);
+      console.log(`Firebase DB: ${st.configured ? `configured (${st.projectId})` : 'NOT configured'} | connected=${Boolean(st.connected)}`);
+      console.log(`  ${st.message}`);
+      if (info.lastSyncAt) console.log(`  Last sync: ${info.lastSyncAt} (collection=${info.lastCollection || 'all'}, docs=${info.totalSyncedDocs || 0})${info.lastError ? ` | err=${info.lastError}` : ''}`);
+    } else if (sub === 'push' || sub === 'sync') {
+      const r = await syncAllToFirestore({ qaRoot: HERE, runDir: RUN, pacxRoot: PACX });
+      console.log(`Firebase DB push (${r.projectId}): synced=${r.synced} errors=${r.errors.length}`);
+      for (const e of r.errors) console.log(`  ! ${e}`);
+      if (r.errors.length) process.exitCode = 1;
+    } else if (sub === 'pull') {
+      const r = await pullAllFromFirestore({ runDir: RUN });
+      console.log(`Firebase DB pull (${r.projectId}): restored=${r.restored} documents from Firestore`);
+    } else {
+      console.error('usage: node bot.mjs db [status|push|pull]');
+      process.exit(2);
+    }
+  } catch (e) { console.error('db: ' + e.message); process.exit(1); }
 } else if (cmd === 'admin') {
   // dashboard admin account (section "Cấu hình"): only this account may change projects and bots on the web
   const [sub, name] = positional;
@@ -1433,7 +3281,7 @@ if (cmd === 'run') {
   } else if (sub === 'test') {
     for (const [name, P] of Object.entries(ai.providers)) {
       if (!binExists(P.bin)) { console.log(`${name}: NOT installed (${P.bin})`); continue; }
-      const r = spawnSync(`${q(P.bin)} --version`, { shell: true, encoding: 'utf8', timeout: 30000 });
+      const r = spawnSync(`${q(P.bin)} --version`, { shell: true, encoding: 'utf8', timeout: 30000, windowsHide: true });
       console.log(`${name}: ${r.status === 0 ? 'ok ' + (r.stdout || '').trim().split(/\r?\n/)[0] : 'exit ' + r.status}`);
     }
   } else console.error('ai show|profiles|profile <n>|set <kind> <spec>|unset [kind]|test');
@@ -1445,11 +3293,16 @@ if (cmd === 'run') {
   for (const [n, P] of Object.entries(ai.providers)) ok(binExists(P.bin), `${n} CLI (${P.bin})`);
   ok(fs.existsSync(path.join(cfg.authBot.root, cfg.authBot.cli)), `pacx-auth-bot CLI (${path.join(cfg.authBot.root, cfg.authBot.cli)})`);
   ok(fs.existsSync(path.join(cfg.authBot.root, 'chrome-extension', 'content-script.js')), 'pacx-auth-bot extension build (load it in the PACX-QA Chrome profile)');
-  ok(binExists('playwright-cli'), 'playwright-cli (Storefront lane)');
+  let pwOk = false, cdpInfo = null;
+  try { await loadPlaywright({ pacxRoot: PACX, authBotRoot: cfg.authBot?.root }); pwOk = true; } catch {}
+  try { cdpInfo = await findChromeCdpEndpoint(PACX); } catch {}
+  ok(pwOk, 'Playwright runtime (0-token scripts: scan, plan-intake, sheet, drive, close, sf lane)');
+  ok(Boolean(cdpInfo), `Chrome CDP endpoint (${cdpInfo || 'not open; headless/profile fallback'})`);
+  ok(binExists('playwright-cli'), 'playwright-cli (Storefront lane fallback)');
   ok(fs.existsSync(path.join(PACX, 'tools', 'close-task.cmd')), 'tools/close-task.cmd (close-out)');
-  for (const k of ['_common', '_autonomy', '_auth', 'scan', 'plan', 'analyze-worker', 'analyze-merge', 'cases-worker', 'cases-merge', 'review-cases', 'sheet', 'execute', 'review-results', 'bug', 'audit', 'state-merge', 'retest-plan', 'retest-execute', 'sheet-gap', 'sheet-fail', 'execute-sf', 'execute-api', 'execute-publish', 'doc', 'close', 'answers-apply'])
+  for (const k of ['_common', '_autonomy', '_auth', 'scan', 'plan', 'analyze-worker', 'analyze-merge', 'cases-worker', 'cases-merge', 'review-cases', 'sheet', 'spec-gen', 'execute', 'review-results', 'bug', 'audit', 'state-merge', 'retest-plan', 'retest-execute', 'sheet-gap', 'sheet-fail', 'execute-sf', 'execute-api', 'execute-publish', 'doc', 'doc-draft', 'doc-publish', 'security-audit', 'close', 'answers-apply'])
     ok(fs.existsSync(path.join(DIRS.prompts, `${k}.md`)), `prompt ${k}`);
   showAi();
 } else {
-  console.log('commands: run | auto | watch | retest | launch | approve | status | stop | reset | ai | doctor   (header of bot.mjs)');
+  console.log('commands: run | auto | watch | retest | launch | approve | status | stop | reset | ai | doctor | db   (header of bot.mjs)');
 }

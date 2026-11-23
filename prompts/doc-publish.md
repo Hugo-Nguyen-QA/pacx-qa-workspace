@@ -1,0 +1,20 @@
+## Job: doc-publish (MODE DOC, playbook 07 phase 2 - Chrome Google Docs publisher) - Hugo assigned: "{{DOC_SCOPE}}"
+Content, source analysis, and Mermaid diagram PNGs are ALREADY prepared. Do NOT re-read source code, `CLAUDE.md`, or redesign diagrams. Focus purely on cleanly applying the prepared update to the live Google Doc and verifying it.
+
+Inputs (read first)
+- `outputs/reports/{{ID}}/doc-draft.md`, `outputs/reports/{{ID}}/doc-draft.html` (pre-converted styled HTML for clean copy/paste), and `{{TASK_DIR}}\doc-draft.json`
+- Prepared diagram PNGs (if any): `outputs/reports/{{ID}}/doc-diagram-*.png`
+- `outputs/reports/{{ID}}/doc-report.md` (update its STATUS and live verification notes after publishing)
+
+Steps
+1. Open the official Google Doc from `{{TASK_DIR}}\doc-meta.json` (`docUrl`) in Claude in Chrome.
+   - IMPORTANT: Google Docs renders its document body onto `<canvas>`, NOT DOM text — **NEVER** use `javascript_tool` (`document.body.innerText`) to check whether paragraphs or headings exist! `{{TASK_DIR}}\doc-context.md` ALREADY holds the exact plain text fetched from Google Docs; use it together with clicking the section in the left **Document Outline** + taking a visual `screenshot` after jumping there.
+   - Check `outputs/reports/{{ID}}/doc-report.md` (latest `"## Phase 2 live publish"`) and `{{TASK_DIR}}\doc-context.md`: any edit whose exact text ALREADY appears in `doc-context.md` (e.g. `Edit 1`) MUST be skipped cleanly (do NOT duplicate it) — apply ONLY the remaining unapplied edits, Version Summary, Cover, and TOC. Check for other active editors at top; never touch outside `targetHeading`..`nextHeading` boundary.
+2. Locate `targetHeading` (or the exact subsection anchor from `doc-draft.md`) using the **Document Outline** in the left panel (`find` the outline entry text -> `left_click`, then `wait` 2-3s and `screenshot` to confirm). Do NOT use `Ctrl+F` first (outline navigation is more reliable on large docs; if Outline panel is collapsed, click Show document outline). Confirm caret is in the body of the target subsection before typing.
+3. Apply `doc-draft.md` cleanly using native heading styles and tables (no vertical borders if neighbours use horizontal rules):
+   - **Never stop if `browser_batch` is denied or unavailable**: proceed calmly step-by-step using individual `computer` calls (`left_click`, `type`, `key`), Google Docs `Insert -> Table` menu for tables, and `Ctrl+Shift+8` for bulleted lists (plus `Ctrl+V` when `doc-draft.html` is appropriate), completing every unapplied Edit, Version Summary, Cover, and TOC in the same run.
+   - If the live section already has reviewed body text/diagrams and `doc-draft.md` specifies surgical insertions/edits, insert ONLY the new/updated paragraphs, rules, or table rows at the specified anchor — DO NOT delete and replace the entire existing multi-page body or existing reviewed diagram unless explicitly instructed by Hugo!
+   - Editing safety: NEVER press Ctrl+Z more than 3 times in a row; if caret jumps, stop, Undo, re-locate via outline, verify. At most 3 location/paste strategies -> `BLOCKED: GAP-FILL STOPPED (<reason>)`. Whenever stopping partial, ALWAYS list exact `Done in the live Doc:` and `Not done:` items under `## Phase 2 live publish` in `doc-report.md` so the next resume continues straight from where it stopped.
+4. Insert/replace each `doc-diagram-<n>.png` (Image upload / synthetic paste at centred empty paragraph under Flow Diagram; check width matches neighbouring diagrams, no duplicate image) unless `doc-diagram-*.png` was not generated (then note diagram status).
+5. Add the new row to Version Summary table (end of last cell -> Tab adds row -> fill cells), update Cover `Last Updated` and `Version`, and right-click inside TOC > `Update table of contents` (NEVER Delete TOC).
+6. Verify live Doc (`targetHeading` complete, `nextHeading` untouched, Version Summary matches Cover, diagrams visible), finalize `outputs/reports/{{ID}}/doc-report.md` (STATUS: `COMPLETED` / `PARTIAL` / `BLOCKED`, ending `"please review the Doc and reply"`), and write `DONE` to `{{STATUS_FILE}}`.

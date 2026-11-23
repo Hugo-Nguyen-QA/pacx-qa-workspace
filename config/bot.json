@@ -1,15 +1,17 @@
 {
   "pacxRoot": "S:\\JOB\\PACX\\PACX",
+  "pipelineMode": "fast",
   "defaultSite": "SG",
   "maxParallelSessions": 4,
   "browserSlots": 1,
   "maxWorkersPerTask": 6,
+  "maxAnalyzeModules": 3,
   "pollSeconds": 3,
   "pacxLockStaleMinutes": 30,
   "pacxLockWaitMinutes": 20,
   "sessionSettings": "config/session-settings.json",
   "authBot": {
-    "root": "S:\\pacx-auth-bot",
+    "root": "S:\\work-space\\pacx-auth-bot",
     "cli": "dist/cli.js",
     "smokeFlows": "login,register-individual,register-corporate,purchase"
   },
@@ -24,7 +26,14 @@
     ],
     "startHour": 8,
     "endHour": 18,
-    "utcOffsetHours": 7
+    "utcOffsetHours": 7,
+    "autoResumeAi": false,
+    "autoRetestAi": false
+  },
+  "playwrightScripts": {
+    "enabled": true,
+    "allowExecuteSfAiFallback": true,
+    "autoGenerateSpec": true
   },
   "timeoutMinutes": {
     "scan": 20,
@@ -44,30 +53,25 @@
     "stateMerge": 20,
     "executeSf": 120,
     "executeApi": 60,
+    "specGen": 25,
     "signin": 5,
     "doc": 120,
+    "docDraft": 45,
+    "docPublish": 45,
     "close": 30
   },
   "casePartitions": [
     {
-      "key": "valid",
-      "title": "Preconditions and valid/accepted conditions (EP + BVA valid side)"
-    },
-    {
-      "key": "special",
-      "title": "Special, boundary, state-transition and error/unexpected cases"
+      "key": "core",
+      "title": "Preconditions, valid/accepted conditions, special boundary/BVA, state-transition and negative/error cases (EP, BVA, Decision Table, State Transition)"
     },
     {
       "key": "hard",
-      "title": "Hard, complex and tangled cases the developer did not code for (D-WS-179): role x organization x site combinations, out-of-order state transitions, double submit / two tabs / two devices, interrupted flows (back, refresh, session expiry, payment cancel and return), data extremes, time boundaries (expiry, renewal, timezone), side effects in other modules, legacy data, per-site differences"
+      "title": "Hard break-it cases (role x org x site pairwise, out-of-order states, double submit/two tabs, interrupted flows, data/time extremes, side effects) PLUS API cases written as black-box Backend Function business cases (endpoint path in Note)"
     },
     {
       "key": "related",
-      "title": "Related smoke cases for adjacent areas not changed by the task (about 1/3 of set at most)"
-    },
-    {
-      "key": "api",
-      "title": "API cases written as black-box Backend Function business cases (endpoint path in Note)"
+      "title": "Adjacent-area smoke (at most 1/3 of set) and Multi-Organization corporate isolation + Individual account regression cases"
     }
   ],
   "playwrightLane": {
@@ -89,12 +93,39 @@
     "requireTaskSpecForGate5": true,
     "_note": "D-WS-179 (Hugo 2026-11-13): moi viec tu chay, Hugo chi review sau khi test case chay xong. Gate 2 + gap tu duyet that khi xanh; Gate 5 la buoc Hugo review (khong tu duyet). Gate 1 tu keo card o trello-claude-bot (GATE1_AUTO=live). Khong du dieu kien -> task dung o gate, vao danh sach review."
   },
+  "autoQuestions": {
+    "enabled": true,
+    "mode": "assumption",
+    "markAppliedWhenNoCsv": true,
+    "_note": "Tu dong chot cac cau hoi mo trong outputs/reports/<ID>/questions/*.md theo gia dinh QA chuan, giam toi da cho con nguoi tra loi thu cong."
+  },
   "backup": {
     "enabled": true,
-    "dir": "S:\\pacx-bot-data",
+    "dir": "S:\\work-space\\pacx-bot-data",
     "remote": "https://Hugo-Nguyen-QA@github.com/Hugo-Nguyen-QA/pacx-bot-data.git",
     "hour": 22,
     "utcOffsetHours": 7,
     "maxFileMb": 2
+  },
+  "automationSchedule": {
+    "enabled": false,
+    "days": [
+      1,
+      2,
+      3,
+      4,
+      5
+    ],
+    "startHour": 8,
+    "endHour": 18,
+    "utcOffsetHours": 7,
+    "intervalMinutes": 240,
+    "site": "SG",
+    "suites": [
+      "unit",
+      "api",
+      "security"
+    ],
+    "_note": "Chạy định kỳ các bộ kiểm thử 0-token (unit, api, security, tùy chọn perf nhẹ) trong ngày & giờ làm việc."
   }
 }

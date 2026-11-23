@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { parseQuestions, readQuestions, answerQuestion, pendingAnswers, markAnswersApplied } from '../lib/questions.mjs';
+import { parseQuestions, readQuestions, answerQuestion, pendingAnswers, markAnswersApplied, autoResolveQuestions } from '../lib/questions.mjs';
 
 const mk = () => {
   const d = fs.mkdtempSync(path.join(os.tmpdir(), 'q-'));
@@ -34,4 +34,15 @@ test('answerQuestion rejects bad file names, empty answers and wrong lines', () 
   assert.throws(() => answerQuestion(d, '../x.md', 1, 'a'));
   assert.throws(() => answerQuestion(d, 'cases-hard.md', 1, '   '));
   assert.throws(() => answerQuestion(d, 'cases-hard.md', 0, 'a'));
+});
+
+test('autoResolveQuestions resolves all unanswered questions from assumptions without duplicating answered ones', () => {
+  const d = mk();
+  const res = autoResolveQuestions(d, { markApplied: true });
+  assert.equal(res.resolvedCount, 2);
+  const all = readQuestions(d);
+  assert.equal(all.filter((x) => !x.answered).length, 0);
+  const first = all.find((x) => x.q === 'Is the price hidden?');
+  assert.match(first.answer, /^\[Tự quyết QA\] hidden/);
+  assert.equal(pendingAnswers(d).length, 1); // only the pre-existing manual answered line without applied record
 });

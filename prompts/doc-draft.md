@@ -1,0 +1,24 @@
+## Job: doc-draft (MODE DOC, playbook 07 phase 1 - file lane, NO browser) - Hugo assigned: "{{DOC_SCOPE}}"
+You run WITHOUT Chrome so drafting uses ~80% fewer tokens. Live Doc outline, Version Summary, current section text, and verified Pass CSV are already in `{{TASK_DIR}}\doc-context.md`.
+
+Inputs (read first, once)
+- `{{TASK_DIR}}\doc-context.md` and `{{TASK_DIR}}\doc-meta.json`
+- `outputs/reports/{{ID}}/analysis.md`, `execution.md`, and `report.md` (when present for task runs; for Dashboard-confirmed Doc scan items use the `Source Code (staging & main) + Live Staging Scan Context` section already compiled in `{{TASK_DIR}}\doc-context.md` and inspect cited source files only if specific UI/validator details are missing).
+- Open `rules/09-documentation.md` ONLY with offset/limit if a formatting rule below is unclear; open `project/source/pi-ecom-system` files ONLY for UI/validator details missing from `analysis.md`.
+
+Steps
+1. Check scope against the Live Document Outline in `doc-context.md`: identify exact `targetHeading` and `nextHeading` boundary. Ambiguous -> write `NEED_HUMAN: doc scope ambiguous (<why>)` to `{{STATUS_FILE}}` and stop.
+   - IMPORTANT: When updating existing documentation from new `staging`/`main` source code, a difference between old Doc wording and current `staging` code is EXPECTED — **NEVER halt with `BLOCKED: REQUIREMENT VS IMPLEMENTATION MISMATCH`**. Instead: read the actual `staging` source files cited in `doc-context.md` (and any `pacx-auth-bot` / staging scan evidence) to confirm exact routes, rules, and error strings; write the draft to reflect verified `staging` behavior, and record any unresolved question vs old Doc cleanly inside `doc-draft.md` / `doc-report.md` (`Open point for Hugo`) while completing the job (`DONE`).
+2. Determine version bump from `latestVersion` (`Major X.0.0` restructure | `Minor X.Y.0` new workflow/section | `Patch X.Y.Z` wording/fix). Never decrease version.
+3. Draft concise, plain-ASCII English content matching the Doc style shown in `doc-context.md`:
+   - Ground every behaviour in real source code you actually read under `project/source/pi-ecom-system` (staging branch) and any staging verification logs/context in `doc-context.md`.
+   - Write confident, authoritative documentation directly: **NEVER insert `[NEEDS VERIFICATION]`, `[TBD]`, or placeholder markers inside Google Doc prose, headings, tables, or `doc-draft.md`**. Verify routes, schemas, limits, and rules from the source files first so the Doc text reads clean and production-ready.
+   - If `Target Section Current Text` in `doc-context.md` ALREADY has reviewed body text (beyond headings), preserve that existing body and diagram unless inaccurate! Write `doc-draft.md` as targeted **Delta / Surgical Edits** (exact `AFTER "<anchor sentence/heading>" INSERT:` or `UPDATE RULE:` blocks pointing to specific subsections, updating/adding only what changed rather than rewriting an entire multi-page section). Omit unnecessary diagram replacement if the existing flow diagram remains valid; only generate a new diagram when adding a new section or materially changing the flow.
+   - For NEW sections (`targetHeading` absent) or empty sections, use full layout: 1-2 intro paragraphs -> Key Functional Characteristics (3-7 bullets) -> Business Workflow -> Mermaid `flowchart TD` with subgraphs (`Customer Portal`/`Storefront`, `Admin Portal`, `System`, default colours, no HTML in labels, wrap labels >26 chars with `\n` or short text) -> Workflow Steps Explained table (`Step | User/Admin Action | System Processing | Expected Business Outcome`) -> Business Rules -> Alternative/Error Flows -> QA Validation.
+   - Any runtime UI toggle, environment setting, or business-owner detail that still needs Hugo's checkbox confirmation or a focused live staging check goes ONLY into `pendingChecks` in `doc-draft.json` and `doc-report.md` (NEVER inside Google Doc text). Never fabricate URLs, rules, or test results.
+4. Write cleanly:
+   - `outputs/reports/{{ID}}/doc-draft.md`: copy-ready clean sections + exact Version Summary row + Cover `Last Updated` / `Version` (zero `[NEEDS VERIFICATION]` tags).
+   - `{{TASK_DIR}}\doc-draft.json`: `{"targetHeading":"...","nextHeading":"...","newVersion":"...","versionSummary":"...","diagrams":["flowchart TD\n..."],"pendingChecks":[{"id":"chk-1","title":"Short QA check title","detail":"What needs live check or confirmation","source":"file:line or route"}]}` (use `"pendingChecks": []` when everything is fully confirmed).
+   - `project/docs/drafts/{{ID}}-doc-change-record.md`: sections touched, before/after summary, version, sources, verification status.
+   - `outputs/reports/{{ID}}/doc-report.md`: draft Doc Report with `rules/09` fields + `## Open Checks for QA` (matching `pendingChecks`, if any), ending `"please review the Doc and reply"`.
+5. Write `DONE` to `{{STATUS_FILE}}`.

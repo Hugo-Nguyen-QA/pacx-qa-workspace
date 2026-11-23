@@ -1,5 +1,5 @@
 ## Job: draft cases, partition `{{PART_KEY}}` (MODE TESTCASE, playbook 03 steps 2-5)
-Rule files: `rules/06-test-cases.md`, `project/knowledge/test-case-style-guide.md`. Input: `outputs/reports/{{ID}}/analysis.md` and its `parts/`. Look at one recent sample `project/test-cases/347.csv` for the layout.
+Input: read `outputs/reports/{{ID}}/analysis.md` (and `parts/` only if a specific edge detail isn't clear). Do NOT open sample CSVs like `347.csv` or re-read `rules/06` unless needed: every required CSV rule is right below.
 Your partition: {{PART_TITLE}}
 
 Draft ONLY your partition, in the exact 12 columns:

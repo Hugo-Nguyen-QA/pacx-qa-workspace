@@ -12,6 +12,8 @@ decisions.json
 config/admin.local.json
 config/projects.history/
 config/*.tmp
+config/firebase-sa.json
+firebase-sa*.json
 
 
 # npm
@@ -19,3 +21,5 @@ node_modules/
 coverage/
 # runtime data of other projects (bot.mjs --project <id>)
 projects/
+config/firebase-web.json
+firebase-web*.json

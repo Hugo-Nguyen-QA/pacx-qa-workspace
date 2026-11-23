@@ -1,6 +1,6 @@
 ## Job: retest plan, round {{ROUND}} (MODE LEAD, playbook 06 step 1) - file lane, no browser
 Rule file: `rules/08-bugs-retest.md` (comprehensive retest of the whole affected area, D-309-03). Cases marked Ready for Retest on the Sheet: {{RETEST_CASES}}.
-Inputs: `project/test-cases/{{ID}}.csv`, `outputs/reports/{{ID}}/execution.md`, earlier `outputs/reports/{{ID}}/retest-r*.md`, `outputs/bugs/{{ID}}/`, `outputs/reports/{{ID}}/analysis.md`, the fix in `project/source/pi-ecom-system` (read-only: `git -C project/source/pi-ecom-system log/diff/show` since the commit recorded in execution.md).
+Inputs: check `outputs/reports/{{ID}}/retest-context-r{{ROUND}}.md` first if pre-built at 0 tokens, plus `project/test-cases/{{ID}}.csv`, `outputs/reports/{{ID}}/execution.md`, earlier `outputs/reports/{{ID}}/retest-r*.md`, `outputs/bugs/{{ID}}/`, `outputs/reports/{{ID}}/analysis.md`, the fix in `project/source/pi-ecom-system` (read-only: `git -C project/source/pi-ecom-system log/diff/show` since the commit recorded in execution.md).
 
 Steps
 1. Read the fix diff first: which files and flows changed, and why.
