@@ -16,6 +16,7 @@
     "smokeFlows": "login,register-individual,register-corporate,purchase"
   },
   "watch": {
+    "taskOrchestration": false,
     "intervalMinutes": 30,
     "days": [
       1,
@@ -28,7 +29,8 @@
     "endHour": 18,
     "utcOffsetHours": 7,
     "autoResumeAi": false,
-    "autoRetestAi": false
+    "autoRetestAi": false,
+    "allowInProgressTasks": false
   },
   "playwrightScripts": {
     "enabled": true,

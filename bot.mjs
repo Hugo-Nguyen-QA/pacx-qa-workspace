@@ -978,12 +978,13 @@ async function executeStage(id, site) {
 }
 
 /* ---------- main pipeline (playbook 11) ---------- */
-async function pipeline(id, site, fromStage) {
+async function pipeline(id, site, fromStage, opts = {}) {
   const order = ['plan', 'analyze', 'cases', 'review-cases', 'sheet', 'gate2', 'execute', 'review-results', 'bugs-audit', 'gate5'];
   const start = fromStage ? order.indexOf(fromStage) : 0;
   if (start < 0) throw new Halt('FAILED', `unknown stage ${fromStage}; use one of ${order.join(', ')}`);
   const run = (n) => order.indexOf(n) >= start;
   const td = taskDir(id);
+  const allowInProgress = Boolean(opts.allowInProgress || argv.includes('--allow-in-progress') || isAllowInProgressEnabled());
 
   const fastMode = isFastPipeline();
   if (run('plan') && !isDone(id, 'plan')) {
@@ -991,7 +992,7 @@ async function pipeline(id, site, fromStage) {
       const intake = await runZeroTokenJob(id, 'plan-intake', ({ statusFile }) =>
         runPlaywrightPlanIntake({
           id, pacxRoot: PACX, taskDir: td, reportDir: reportDir(id), runDir: RUN, statusFile,
-          authBotRoot: cfg.authBot?.root,
+          authBotRoot: cfg.authBot?.root, allowInProgress,
         }), { browser: true, timeoutMin: 5 });
       if (intake.status !== 'DONE') need(intake);
       if (fastMode) {
@@ -1319,7 +1320,7 @@ const runTask = (id, site, from, opts = {}) => withTask(id, site, async (t) => {
   else if (t.gapRound && t.stage === 'WAITING_GATE2_GAP') {
     if (!hasGate(id, `gap-r${t.gapRound}.approved`) && !(await autoApproveGate(id, site, 'gap'))) throw new Halt('WAITING_GATE2_GAP', `Review the gap cases of round ${t.gapRound} in tab #${id}, then: node bot.mjs approve ${id} gap`);
     await gapPipeline(id, site);
-  } else await pipeline(id, site, from);
+  } else await pipeline(id, site, from, opts);
 });
 
 /** Playbook 07, only when Hugo assigns a scope (`bot doc <ID> <section>`) and the feature's cases are all Pass. Task stage is kept. */
@@ -1761,6 +1762,14 @@ function isWatchAutoAiEnabled() {
   return liveCfg?.watch?.autoResumeAi === true;
 }
 
+function isAllowInProgressEnabled() {
+  const liveCfg = readJson(path.join(HERE, 'config', 'bot.json'), cfg);
+  const policy = readJson(watchPolicyFile(), null);
+  if (policy && typeof policy.allowInProgress === 'boolean') return policy.allowInProgress;
+  if (fs.existsSync(path.join(DIRS.state, 'ALLOW_IN_PROGRESS_ON'))) return true;
+  return liveCfg?.watch?.allowInProgressTasks === true;
+}
+
 function loadTaskPriorityMap() {
   const map = new Map();
   const trelloRoot = process.env.PACX_BOT_TRELLOBOT || 'S:\\work-space\\trello-claude-bot';
@@ -1868,13 +1877,14 @@ async function autoOnce(site, opts = {}) {
   if (L.held && !L.stale && !L.byBot) { log('auto', `PACX LOCK held by another session (${L.line}); skipped this round`); return []; }
   const knownTasks = listTasks().filter((t) => !FINISHED.has(t.stage));
   const known = knownTasks.map((t) => `#${t.id}:${t.stage}`).join(', ') || '(none)';
+  const allowInProgress = Boolean(opts.allowInProgress ?? (argv.includes('--allow-in-progress') || isAllowInProgressEnabled()));
   const key = `scan-${stamp()}`;
   const scanFile = path.join(taskDir('_scan'), `${key}.json`);
   const r = usePwScripts
     ? await runZeroTokenJob('_scan', key, ({ statusFile }) =>
         runPlaywrightScan({
           pacxRoot: PACX, knownTasks, scanFile, statusFile,
-          dismissedIds: getDismissedIds(), runDir: RUN, authBotRoot: cfg.authBot?.root,
+          dismissedIds: getDismissedIds(), runDir: RUN, authBotRoot: cfg.authBot?.root, allowInProgress,
         }), { browser: true, timeoutMin: T.scan || 15 })
     : await runJob(J('_scan', site, key, 'scan', 'scan', { vars: { KNOWN_TASKS: known, SCAN_FILE: scanFile } }));
   if (r.status !== 'DONE') { log('auto', `scan -> ${r.status}`); return []; }
@@ -1905,6 +1915,7 @@ async function autoOnce(site, opts = {}) {
     zeroTokenScan: usePwScripts,
     autoResumeAi: watchAutoAi,
     autoRetestAi,
+    allowInProgress,
     resume: scan.resume || [],
     retest,
     skipCount: (scan.skip || []).length,
@@ -1927,8 +1938,8 @@ async function autoOnce(site, opts = {}) {
     log('auto', `priority order: ${orderedResume.map((x) => `#${x.id}${x.priority ? `[${x.priority}]` : ''}`).join(' -> ')}`);
   }
   return Promise.all([
-    ...orderedResume.map((x) => runTask(x.id, taskSites(x.id, site))),
-    ...activeRetest.map((x) => runTask(String(x.id), taskSites(String(x.id), site), null, { retest: true, cases: x.cases })),
+    ...orderedResume.map((x) => runTask(x.id, taskSites(x.id, site), null, { allowInProgress })),
+    ...activeRetest.map((x) => runTask(String(x.id), taskSites(String(x.id), site), null, { retest: true, cases: x.cases, allowInProgress })),
   ]);
 }
 
@@ -2090,6 +2101,10 @@ function deleteTaskFilesNow(id, opts = false) {
 function dashboardAction(o = {}) {
   const idOk = (x) => /^[A-Za-z0-9_-]{1,48}$/.test(String(x ?? ''));
   const siteOk = (x) => ['SG', 'MY', 'TH', 'PH'].includes(x);
+  const TASK_DISPATCH_ACTIONS = new Set(['run', 'retest', 'approve', 'apply-answers', 'watch-auto-ai', 'allow-in-progress', 'scan-now', 'retry-blocked']);
+  if (cfg.watch?.taskOrchestration === false && TASK_DISPATCH_ACTIONS.has(String(o.action || ''))) {
+    throw new Error('Giao và chạy test task đã tắt ở pacx-qa-workspace — dùng trello-claude-bot (:3000) + Claude CLI (/qa-run tại S:\\JOB\\PACX\\PACX).');
+  }
   if (o.action === 'run') {
     const ids = [...new Set((Array.isArray(o.ids) ? o.ids : []).map(String))];
     const rawSites = Array.isArray(o.sites) && o.sites.length
@@ -2130,9 +2145,10 @@ function dashboardAction(o = {}) {
       if (fromStage === 'execute' && !hasGate(item.id, 'gate2.approved')) {
         try { approveGate(item.id, 'gate2'); } catch {}
       }
-      const args = ['run', item.id, '--site', siteArg, ...(fromStage ? ['--from', fromStage] : [])];
+      const allowInProgress = o.allowInProgress !== false;
+      const args = ['run', item.id, '--site', siteArg, ...(fromStage ? ['--from', fromStage] : []), ...(allowInProgress ? ['--allow-in-progress'] : [])];
       const pid = spawnSession(item.id, args);
-      log(item.id, `dashboard: run --site ${siteLabel}${fromStage ? ` --from ${fromStage}` : ''}${item.priority ? ` [${item.priority}]` : ''} (session pid ${pid})`);
+      log(item.id, `dashboard: run --site ${siteLabel}${fromStage ? ` --from ${fromStage}` : ''}${allowInProgress ? ' [allow-in-progress]' : ''}${item.priority ? ` [${item.priority}]` : ''} (session pid ${pid})`);
     }
     const labelList = ordered.map((x) => `#${x.id}${x.priority ? ` (${x.priority})` : ''}`).join(' → ');
     return { message: `Đã mở ${ordered.length} phiên${fromStage ? ` (từ ${fromStage})` : ''} theo thứ tự ưu tiên [${labelList}] trên site [${siteLabel}].` };
@@ -2154,9 +2170,10 @@ function dashboardAction(o = {}) {
     const siteLabel = sites.join(', ');
     for (const item of ordered) {
       undismissTask(item.id);
-      const args = ['retest', item.id, ...(casesArg && ordered.length === 1 ? [casesArg] : []), '--site', siteArg];
+      const allowInProgress = o.allowInProgress !== false;
+      const args = ['retest', item.id, ...(casesArg && ordered.length === 1 ? [casesArg] : []), '--site', siteArg, ...(allowInProgress ? ['--allow-in-progress'] : [])];
       const pid = spawnSession(item.id, args);
-      log(item.id, `dashboard: retest${casesArg && ordered.length === 1 ? ` cases=[${casesArg}]` : ''} --site ${siteLabel} (session pid ${pid})`);
+      log(item.id, `dashboard: retest${casesArg && ordered.length === 1 ? ` cases=[${casesArg}]` : ''} --site ${siteLabel}${allowInProgress ? ' [allow-in-progress]' : ''} (session pid ${pid})`);
     }
     const labelList = ordered.map((x) => `#${x.id}`).join(', ');
     return { message: `Đã mở phiên retest cho [${labelList}]${casesArg && ordered.length === 1 ? ` (case ${casesArg})` : ''} trên site [${siteLabel}].` };
@@ -2662,7 +2679,8 @@ function dashboardAction(o = {}) {
   if (o.action === 'watch-auto-ai') {
     const cur = isWatchAutoAiEnabled();
     const enabled = typeof o.enabled === 'boolean' ? o.enabled : !cur;
-    writeJson(watchPolicyFile(), { autoResumeAi: enabled, updatedAt: now() });
+    const prevPol = readJson(watchPolicyFile(), {}) || {};
+    writeJson(watchPolicyFile(), { ...prevPol, autoResumeAi: enabled, updatedAt: now() });
     const flagOn = path.join(DIRS.state, 'WATCH_AUTO_AI_ON');
     if (enabled) fs.writeFileSync(flagOn, now() + '\n');
     else try { fs.unlinkSync(flagOn); } catch {}
@@ -2674,6 +2692,24 @@ function dashboardAction(o = {}) {
       message: enabled
         ? 'Đã BẬT tự động chạy AI (Opus/Sonnet) khi Watch phát hiện task sẵn sàng.'
         : 'Đã TẮT tự động chạy AI trong Watch — chỉ quét Playwright 0 token và chờ bạn bấm Chạy.',
+    };
+  }
+  if (o.action === 'allow-in-progress') {
+    const cur = isAllowInProgressEnabled();
+    const enabled = typeof o.enabled === 'boolean' ? o.enabled : !cur;
+    const prevPol = readJson(watchPolicyFile(), {}) || {};
+    writeJson(watchPolicyFile(), { ...prevPol, allowInProgress: enabled, updatedAt: now() });
+    const flagOn = path.join(DIRS.state, 'ALLOW_IN_PROGRESS_ON');
+    if (enabled) fs.writeFileSync(flagOn, now() + '\n');
+    else try { fs.unlinkSync(flagOn); } catch {}
+    const ready = readJson(path.join(DIRS.state, '_watch_ready.json'), null);
+    if (ready) writeJson(path.join(DIRS.state, '_watch_ready.json'), { ...ready, allowInProgress: enabled });
+    log('watch', `dashboard: allowInProgress -> ${enabled}`);
+    return {
+      allowInProgress: enabled,
+      message: enabled
+        ? 'Đã BẬT linh động: Watch/Scan sẽ quét và test cả task đang nằm ở cột In Progress.'
+        : 'Đã TẮT tự động scan In Progress (vẫn chạy thủ công được khi bấm Chạy trên task hoặc --allow-in-progress).',
     };
   }
   if (o.action === 'test-ai') {
@@ -3080,7 +3116,7 @@ function dashboardAction(o = {}) {
       message: `Backup pacx-bot-data: ${r.copied} file${r.commit ? ` · commit ${r.commit}` : ' (không đổi)'} · push ${r.push}.`,
     };
   }
-  throw new Error('action phải là run, retest, approve, stop, abort, delete, delete-closed, delete-report, delete-task-spec, set-ai, test-ai, doc-scan, doc-toggle, doc-confirm, doc-stop, watch-auto-ai, scan-now, smoke-quick, smoke-full, auto-test, minor-issue-scan, auto-schedule, save-smoke-baseline, clear-smoke-baseline, accounts-check, gateway-intel, storage-cleanup, cleanup-preview, cleanup-keep, storage-cleanup-confirm, retry-blocked, qa-suite, db-sync, run-backup, answer hoặc apply-answers');
+  throw new Error('action phải là run, retest, approve, stop, abort, delete, delete-closed, delete-report, delete-task-spec, set-ai, test-ai, doc-scan, doc-toggle, doc-confirm, doc-stop, watch-auto-ai, allow-in-progress, scan-now, smoke-quick, smoke-full, auto-test, minor-issue-scan, auto-schedule, save-smoke-baseline, clear-smoke-baseline, accounts-check, gateway-intel, storage-cleanup, cleanup-preview, cleanup-keep, storage-cleanup-confirm, retry-blocked, qa-suite, db-sync, run-backup, answer hoặc apply-answers');
 }
 const dashCtx = () => {
   try { ai = loadAi(HERE, argv); } catch {}
@@ -3135,13 +3171,14 @@ function runScheduledAutomationTick() {
 }
 
 if (cmd === 'run') {
-  if (!positional.length) { console.error('usage: run <ID> [<ID> ...] [--site SG] [--from stage] [--profile p] [--ai kind=spec]'); process.exit(2); }
+  if (!positional.length) { console.error('usage: run <ID> [<ID> ...] [--site SG] [--from stage] [--profile p] [--ai kind=spec] [--allow-in-progress]'); process.exit(2); }
   try { summary(await Promise.all(positional.map((id) => runTask(id, site, flag('from'))))); }
   finally { await closeCachedCdp(); }
 } else if (cmd === 'intake') {
   const [id] = positional;
-  if (!id) { console.error('usage: intake <ID> [--site SG] [--card-json <path>]'); process.exit(2); }
+  if (!id) { console.error('usage: intake <ID> [--site SG] [--card-json <path>] [--allow-in-progress]'); process.exit(2); }
   const cardJsonPath = flag('card-json');
+  const allowInProgress = argv.includes('--allow-in-progress') || isAllowInProgressEnabled();
   const s = flag('site') ? site : taskSites(id, site);
   const t0 = loadTask(id);
   if (!t0.site) { t0.site = s; saveTask(t0); }
@@ -3149,7 +3186,7 @@ if (cmd === 'run') {
     const r = await runZeroTokenJob(id, 'plan-intake', ({ statusFile }) =>
       runPlaywrightPlanIntake({
         id, pacxRoot: PACX, taskDir: taskDir(id), reportDir: reportDir(id), runDir: RUN, statusFile,
-        cardJsonPath, authBotRoot: cfg.authBot?.root,
+        cardJsonPath, authBotRoot: cfg.authBot?.root, allowInProgress,
       }), { browser: !cardJsonPath, timeoutMin: 5 });
     const t = loadTask(id);
     const prev = String(t.stage || '').toUpperCase();
@@ -3196,11 +3233,13 @@ if (cmd === 'run') {
   startDashboard(dashCtx(), dport, cfg.dashboard?.refreshSeconds || 3)
     .on('listening', () => log('watch', `dashboard: http://127.0.0.1:${dport}/`))
     .on('error', () => log('watch', `dashboard port ${dport} busy, not started here`));
-  log('watch', `started: every ${every / 60e3} min, days ${cfg.watch?.days}, ${cfg.watch?.startHour}:00-${cfg.watch?.endHour}:00 (UTC+${cfg.watch?.utcOffsetHours}) | zero-token scan=${usePwScripts} autoResumeAi=${isWatchAutoAiEnabled()} | backup every ${backupOpts().intervalHours || 24}h`);
+  log('watch', `started: every ${every / 60e3} min, days ${cfg.watch?.days}, ${cfg.watch?.startHour}:00-${cfg.watch?.endHour}:00 (UTC+${cfg.watch?.utcOffsetHours}) | taskOrchestration=${cfg.watch?.taskOrchestration !== false} | automationSchedule=${cfg.automationSchedule?.enabled === true} | backup every ${backupOpts().intervalHours || 24}h`);
   for (;;) {
     nightlyBackup();
-    if (inWatchWindow()) { try { const res = await autoOnce(site, { fromWatch: true }); if (res.length) summary(res); } catch (e) { log('watch', `error ${e.message}`); } }
-    else log('watch', 'outside working hours, sleeping');
+    if (cfg.watch?.taskOrchestration === true) {
+      if (inWatchWindow()) { try { const res = await autoOnce(site, { fromWatch: true }); if (res.length) summary(res); } catch (e) { log('watch', `error ${e.message}`); } }
+      else log('watch', 'outside working hours, sleeping');
+    }
     runScheduledAutomationTick();
     fs.writeFileSync(wl, JSON.stringify({ pid: process.pid, at: Date.now() }));
     await sleep(every);

@@ -4,7 +4,7 @@ API-lane cases (listed under `api` in `{{TASK_DIR}}\lanes.json`) are retested wi
 
 Steps
 1. Verify that the fix commits are on staging (rules/07 "Before running"); a fix commit confirmed absent -> `BLOCKED: fix <sha> not deployed`.
-2. Run the listed cases on tab `#{{ID}}` in order of the plan. Save evidence per case named `<No> (<n>) retest.png` (or `<No> (<n>).png` when instructed for gap rounds).
+2. Run the listed cases on tab `#{{ID}}` in order of the plan. Save evidence per case named `<No> (<n>) retest.png` (or `<No> (<n>).png` when instructed for gap rounds) via Claude in Chrome `computer` (`action: "screenshot"`, **`save_to_disk: true`**) -> `node tools/save-evidence.js {{ID}} "<temp_image_path>" "<No> (<n>) retest.png"` -> `node tools/check-evidence.js {{ID}} --stamp ...`.
    - When instructed that `retest-publish` / `gap-publish` owns Drive/Sheet: skip Drive uploads and Sheet edits in Chrome; instead save local PNGs, write the requested admin execution markdown table (`| No | Result | Actual Result | Evidence | Note |`) and `{{TASK_DIR}}\fails-admin.json`.
    - Otherwise: upload to Drive `#{{ID}}` with a Proof chip and update Result Test, Actual Result, Status, Note `Retest round {{ROUND}}`. Delegate auth, password change/memory, Mailinator OTP, or multi-device logout checks to `node "{{AUTHBOT_CLI}}" <flow> --site {{SITE}} --json` whenever Claude hits Chrome or credential limits.
 3. Write `outputs/reports/{{ID}}/retest-r{{ROUND}}.md` (when not delegated to publish) and `fails.json` / `fails-admin.json` with the cases that are Fail NOW (empty array when none).

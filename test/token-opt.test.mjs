@@ -210,6 +210,9 @@ test('config optimization caps module/partition fan-out and allows csv-tool in s
   const sess = JSON.parse(fs.readFileSync(path.join(BOT_ROOT, 'config', 'session-settings.json'), 'utf8'));
   assert.ok(sess.permissions.allow.some((r) => r.includes('csv-tool.mjs')));
   assert.ok(sess.permissions.allow.some((r) => r.includes('git -C project/source/pi-ecom-system')));
+  assert.ok(sess.permissions.allow.includes('Bash(playwright-cli:*)'));
+  assert.ok(sess.permissions.allow.includes('Bash(node tools/save-evidence.js:*)'));
+  assert.ok(!sess.permissions.allow.concat(sess.permissions.deny).some((r) => r.startsWith('Write(')));
 });
 
 test('doc-tools verifies Pass-only CSV, parses Doc outline & boundaries, extracts Mermaid & verifies post-edit', () => {

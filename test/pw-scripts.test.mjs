@@ -20,6 +20,7 @@ import { classifyCliStderrRetry } from '../lib/ai.mjs';
 import { formatCardMd, runPlaywrightPlanIntake } from '../lib/pw/plan-intake.mjs';
 import {
   formatTsvForPaste,
+  detectSheetLayout,
   parseTestCaseRows,
   sheetTabHasExecutedRows,
   mergeUniqueSheetRows,
@@ -169,6 +170,41 @@ test('buildScanPlan respects Gate 1 Internal QA, dismissed tasks, invalid known 
   assert.ok(plan.skip.some((s) => s.id === '354' && /Done Development/.test(s.reason)));
   assert.ok(plan.skip.some((s) => s.id === '355' && /dismissed/.test(s.reason)));
   assert.ok(plan.skip.some((s) => s.id === 'undefined' && /no valid id/.test(s.reason)));
+
+  const flexPlan = await buildScanPlan({
+    indexRows: [
+      { id: '360', rawState: 'INTERNAL_QA', kind: 'resume' },
+      { id: '361', rawState: 'WAITING_FOR_FIX', kind: 'retest' },
+      { id: '354', rawState: 'INTERNAL_QA', kind: 'resume' },
+    ],
+    cards: [
+      { name: '[PACX] #360 Active Dev', url: 'https://trello.com/c/d/360-d', listName: 'In Progress' },
+      { name: '[PACX] #361 Fixing', url: 'https://trello.com/c/e/361-f', listName: 'In Progress' },
+      { name: '[PACX] #354 SEO', url: 'https://trello.com/c/c/354-s', listName: 'Done Development' },
+    ],
+    checkRetestCases: async (id) => (id === '361' ? [2] : []),
+  });
+  assert.deepEqual(flexPlan.resume, []);
+  assert.deepEqual(flexPlan.retest, []);
+  assert.ok(flexPlan.skip.some((s) => s.id === '360' && /In Progress/.test(s.reason)));
+
+  const flexAllowed = await buildScanPlan({
+    indexRows: [
+      { id: '360', rawState: 'INTERNAL_QA', kind: 'resume' },
+      { id: '361', rawState: 'WAITING_FOR_FIX', kind: 'retest' },
+      { id: '354', rawState: 'INTERNAL_QA', kind: 'resume' },
+    ],
+    cards: [
+      { name: '[PACX] #360 Active Dev', url: 'https://trello.com/c/d/360-d', listName: 'In Progress' },
+      { name: '[PACX] #361 Fixing', url: 'https://trello.com/c/e/361-f', listName: 'In Progress' },
+      { name: '[PACX] #354 SEO', url: 'https://trello.com/c/c/354-s', listName: 'Done Development' },
+    ],
+    checkRetestCases: async (id) => (id === '361' ? [2] : []),
+    allowInProgress: true,
+  });
+  assert.deepEqual(flexAllowed.resume.map((x) => x.id), ['360']);
+  assert.deepEqual(flexAllowed.retest, [{ id: '361', cases: [2], reason: 'Ready for Retest: 2' }]);
+  assert.ok(flexAllowed.skip.some((s) => s.id === '354' && /Done Development/.test(s.reason)));
 });
 
 test('formatCardMd formats card details cleanly', () => {
@@ -199,6 +235,29 @@ test('sheet helpers format TSV, parse CSV rows, and build failure tab rows', () 
   ].join('\n');
   const parsed = parseTestCaseRows(csv);
   assert.equal(parsed.dataRows.length, 2);
+  assert.deepEqual(detectSheetLayout([
+    'Project Name/Module,,,Trello ID',
+    '[PACX] X,,,#307',
+    '',
+    ',Create',
+    'Name,Hugo',
+    'Date,29-Sep',
+    ',,,,,,,,,Pass,0',
+    ',,,,,,,,,Fail,0',
+    ',,,,,,,,,N/A,0',
+    'No.,Process Name,Test Description,Test Scenario,Expected Result,Severity,Result Test,Actual Result,Browser/Device,Status,Proof,Note',
+    'No.,Process Name,Test Description,Test Scenario,Expected Result,Severity,Result Test,Actual Result,Browser/Device,Status,Proof,Note',
+    '1,Auth,Validate,Step,OK,High,Pending,-,-,Open,-,',
+  ].join('\n')), { headerRow: 10, dataStartRow: 11 });
+  const deduped = parseTestCaseRows([
+    'Project Name/Module,,,Trello ID',
+    ...Array(8).fill(''),
+    'No.,Process Name,Test Description,Test Scenario,Expected Result,Severity,Result Test,Actual Result,Browser/Device,Status,Proof,Note',
+    'No.,Process Name,Test Description,Test Scenario,Expected Result,Severity,Result Test,Actual Result,Browser/Device,Status,Proof,Note',
+    '1,Auth,Validate,Step,OK,High,Pending,-,-,Open,-,',
+  ].join('\n'));
+  assert.equal(deduped.dataRows.length, 1);
+  assert.equal(deduped.dataRows[0][0], '1');
   const fails = buildFailureRows({ sourceCsvText: csv, failNos: [2], roundLabel: 'R0' });
   assert.equal(fails.length, 1);
   assert.equal(fails[0][0], '2');
@@ -736,6 +795,15 @@ test('runPlaywrightPlanIntake and fetchCardsFromTrelloBot use live trello-claude
       }));
       return;
     }
+    if (req.url.startsWith('/api/trello/card/358')) {
+      res.end(JSON.stringify({
+        ok: true,
+        found: true,
+        listName: 'In Progress',
+        card: { id: 'c358', idShort: 358, name: '[PACX] #358 Flex In Progress', listName: 'In Progress', desc: 'AC in progress' },
+      }));
+      return;
+    }
     res.end(JSON.stringify({
       ok: true,
       found: true,
@@ -772,9 +840,35 @@ test('runPlaywrightPlanIntake and fetchCardsFromTrelloBot use live trello-claude
       reportDir: path.join(pacx, 'outputs', 'reports', '357'),
       statusFile: status357,
       trelloCardApiUrl: `http://127.0.0.1:${port}/api/trello/card`,
+      allowInProgress: true,
     });
     assert.equal(holdIntake.gate1Passed, false);
     assert.match(holdIntake.status, /Done Development/);
+
+    const status358 = path.join(pacx, 'outputs', 'reports', '358', 'orchestrator', 'plan-intake.status');
+    const strict358 = await runPlaywrightPlanIntake({
+      id: '358',
+      pacxRoot: pacx,
+      taskDir: path.dirname(status358),
+      reportDir: path.join(pacx, 'outputs', 'reports', '358'),
+      statusFile: status358,
+      trelloCardApiUrl: `http://127.0.0.1:${port}/api/trello/card`,
+    });
+    assert.equal(strict358.gate1Passed, false);
+    assert.match(strict358.status, /In Progress/);
+
+    const flex358 = await runPlaywrightPlanIntake({
+      id: '358',
+      pacxRoot: pacx,
+      taskDir: path.dirname(status358),
+      reportDir: path.join(pacx, 'outputs', 'reports', '358'),
+      statusFile: status358,
+      trelloCardApiUrl: `http://127.0.0.1:${port}/api/trello/card`,
+      allowInProgress: true,
+    });
+    assert.equal(flex358.gate1Passed, true);
+    assert.equal(flex358.status, 'DONE');
+    assert.match(fs.readFileSync(flex358.cardFile, 'utf8'), /\*\*List\*\*: In Progress/);
   } finally {
     await new Promise((r) => srv.close(r));
   }
@@ -835,16 +929,16 @@ test('sheetTabHasExecutedRows preserves executed tabs and dashboard supports ret
   assert.equal(sheetTabHasExecutedRows(freshCsv), false);
 
   const botSrc = fs.readFileSync(new URL('../bot.mjs', import.meta.url), 'utf8');
+  assert.match(botSrc, /TASK_DISPATCH_ACTIONS/);
   assert.match(botSrc, /if \(o\.action === 'retest'\)/);
   assert.match(botSrc, /function authBotDataUpdatedAfter\(/);
 
   const officeSrc = fs.readFileSync(new URL('../lib/web/office.js', import.meta.url), 'utf8');
   assert.match(officeSrc, /retestBtn/);
-  assert.match(officeSrc, /\^retest\$/i);
+  assert.match(officeSrc, /trello-claude-bot/);
 
   const appSrc = fs.readFileSync(new URL('../lib/web/app.js', import.meta.url), 'utf8');
-  assert.match(appSrc, /Chạy test ngay \(giữ Sheet cũ\)/);
-  assert.match(appSrc, /action:\s*'retest'/);
+  assert.match(appSrc, /Chế độ Console/);
   assert.match(appSrc, /btnMinorIssueScan/);
 });
 
