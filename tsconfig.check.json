@@ -1,0 +1,8 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "noEmit": true
+  },
+  "include": ["bot.ts", "lib/**/*.ts", "tools/**/*.ts", "test/**/*.ts"],
+  "exclude": ["node_modules", "dist", "lib/web", "lib/web-src", "test/fake-authbot"]
+}

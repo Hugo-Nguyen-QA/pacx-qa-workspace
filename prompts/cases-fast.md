@@ -16,6 +16,6 @@ Steps
    - `outputs/reports/{{ID}}/plan.md` (reuse/new summary, AC x technique & Depth matrix, assumptions for Gate 2)
    - `{{TASK_DIR}}/lanes.json` (`{"storefront":[..],"admin":[..],"api":[..]}` covering every `1..N`; `api` = `"The API should return..."` provable by API request alone; `storefront` = Storefront browser UI only; unsure = `admin`)
    - When `lanes.api` is non-empty, write runnable request specs into `{{TASK_DIR}}/api-specs.json` (`[{"no":1,"role":"corporate","requests":[{"name":"...","method":"GET","path":"/customer/orders","expect":"200","auth":true}]}]`) so API tests execute at 0 AI tokens.
-5. Run `node S:/work-space/pacx-qa-workspace/tools/csv-tool.mjs fix {{ID}}` to normalize numbering/ordering and verify `errors: []`. Fix any lint errors before finishing.
+5. Run `node S:/work-space/pacx-qa-workspace/dist/tools/csv-tool.js fix {{ID}}` to normalize numbering/ordering and verify `errors: []`. Fix any lint errors before finishing.
 
 Outputs: `project/test-cases/{{ID}}.csv`, `outputs/reports/{{ID}}/plan.md`, `{{TASK_DIR}}/lanes.json`, `{{STATUS_FILE}}`.

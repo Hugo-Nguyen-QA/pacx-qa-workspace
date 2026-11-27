@@ -3,8 +3,8 @@ Inputs: `project/test-cases/{{ID}}.csv` (when pre-merged) or `project/test-cases
 
 Steps
 1. Check `{{TASK_DIR}}/reuse-candidates.md` (do NOT grep all historical CSVs manually unless needed) and `analysis.md` Coverage model (D-WS-179): ensure every AC has valid + negative + boundary/hard cases, every applicable Coverage-model dimension & IN area has a case, and every "Not handled by the code" item is covered or documented as unforceable. Never drop a `hard` case as weak; merge duplicates cleanly.
-2. Keep `Backend Function` cases first, then `Frontend` (`TC-11`), ordered valid -> special/edge -> error -> related smoke (<= 1/3 of set, `TC-17`), numbered `1..N` (`TC-05`). If modifying `project/test-cases/{{ID}}.csv`, apply batch edits via `node S:/work-space/pacx-qa-workspace/tools/csv-tool.mjs apply-patch {{ID}} "{{TASK_DIR}}/patch.json"` (never 30+ line-by-line `Edit` calls) and run `node S:/work-space/pacx-qa-workspace/tools/csv-tool.mjs lint {{ID}}` before finishing!
-3. Ensure deterministic rules (`csv-tool.mjs lint {{ID}}` verifies all of these):
+2. Keep `Backend Function` cases first, then `Frontend` (`TC-11`), ordered valid -> special/edge -> error -> related smoke (<= 1/3 of set, `TC-17`), numbered `1..N` (`TC-05`). If modifying `project/test-cases/{{ID}}.csv`, apply batch edits via `node S:/work-space/pacx-qa-workspace/dist/tools/csv-tool.js apply-patch {{ID}} "{{TASK_DIR}}/patch.json"` (never 30+ line-by-line `Edit` calls) and run `node S:/work-space/pacx-qa-workspace/dist/tools/csv-tool.js lint {{ID}}` before finishing!
+3. Ensure deterministic rules (`dist/tools/csv-tool.js lint {{ID}}` verifies all of these):
    - `TC-04` / `TC-06`: 12 columns; `Severity` (`Critical|High|Medium|Low`) on every `Pending`/`Fail` row; `Result Test` (`Pass|Fail|Pending|Blocked`), `Status` (`Closed|Open|In Progress|Ready for Retest`).
    - `TC-07`: `Test Description` starts `"Validate "`; `Expected Result` starts `"The system should "` or `"The API should return "`.
    - `TC-08`: 1-2 sentence narrative `Test Scenario` (actor + full nav path, NO `Precondition:`/`Steps:`/`Verify:`, NO `1. 2.`).

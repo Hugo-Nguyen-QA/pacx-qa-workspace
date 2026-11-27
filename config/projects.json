@@ -30,11 +30,11 @@
       "dir": ".",
       "port": 3900,
       "start": [
-        "bot.mjs",
+        "dist/bot.js",
         "watch"
       ],
-      "buildScript": null,
-      "buildCheck": null,
+      "buildScript": "build",
+      "buildCheck": "dist/bot.js",
       "health": "/api/state",
       "page": null,
       "where": "",
@@ -75,10 +75,10 @@
       "dir": "S:\\work-space\\trello-claude-bot",
       "port": 3000,
       "start": [
-        "src/server.js"
+        "dist/server.js"
       ],
-      "buildScript": null,
-      "buildCheck": null,
+      "buildScript": "build",
+      "buildCheck": "dist/server.js",
       "health": "/health",
       "page": "/dashboard",
       "where": "",

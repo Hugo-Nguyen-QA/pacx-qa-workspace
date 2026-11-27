@@ -7,7 +7,7 @@ Unattended sub-agent from `{{BOT}}` running in PACX workspace (parallel siblings
 
 ## Tool rules (`dontAsk` mode — read carefully)
 - Use `Read`, `Glob`, and `Grep` directly to inspect files and folders. NEVER call `Bash` for `cd`, `ls`, `cat`, `head`, `wc`, `grep`, `find`, or `python`.
-- Generic shell commands are denied by `dontAsk` mode — that is normal and does **NOT** mean whitelisted QA CLIs are disabled! Call whitelisted commands directly as single commands without `cd`/`&&`/`;`: `playwright-cli ...`, `node "S:\work-space\pacx-auth-bot\dist\cli.js" ...`, `node tools/save-evidence.js ...`, `node tools/check-evidence.js ...`, `node tools/run-task-spec.js ...`, `node S:/work-space/pacx-qa-workspace/tools/csv-tool.mjs ...`, and read-only `git -C project/source/pi-ecom-system ...`.
+- Generic shell commands are denied by `dontAsk` mode — that is normal and does **NOT** mean whitelisted QA CLIs are disabled! Call whitelisted commands directly as single commands without `cd`/`&&`/`;`: `playwright-cli ...`, `node "S:\work-space\pacx-auth-bot\dist\cli.js" ...`, `node tools/save-evidence.js ...`, `node tools/check-evidence.js ...`, `node tools/run-task-spec.js ...`, `node S:/work-space/pacx-qa-workspace/dist/tools/csv-tool.js ...`, and read-only `git -C project/source/pi-ecom-system ...`.
 
 ## Hard rules (CLAUDE.md §1 always wins)
 - Staging only, never production. Read-only for `project/source/`, git (no fetch/pull/commit/checkout), templates, approved docs, `.env`, secrets.

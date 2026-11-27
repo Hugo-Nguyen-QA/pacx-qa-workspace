@@ -5,7 +5,7 @@ on:
   pull_request:
 jobs:
   unit-tests:
-    # node:test only; test\selftest.cmd and test\dashboard-test.ps1 need Windows and stay local.
+    # tsx --test only; test\selftest.cmd and test\dashboard-test.ps1 need Windows and stay local.
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -13,6 +13,7 @@ jobs:
         with:
           node-version: 22
       - run: npm ci
-      - run: node --check bot.mjs
+      - run: npm run typecheck
+      - run: npm run build
       - run: npm run lint
       - run: npm run coverage

@@ -4,13 +4,22 @@
   "type": "module",
   "description": "PACX QA orchestrator, unified dashboard (:3900) and project/bot registry",
   "scripts": {
-    "test": "node --test test/*.test.mjs",
-    "coverage": "node --test --experimental-test-coverage --test-coverage-exclude=test/** --test-coverage-exclude=lib/web/vendor/** test/*.test.mjs",
+    "build:node": "tsc -p tsconfig.json",
+    "build:web": "tsc -p tsconfig.web.json",
+    "build": "npm run build:node && npm run build:web",
+    "typecheck": "tsc -p tsconfig.check.json --noEmit && tsc -p tsconfig.web.json --noEmit",
+    "start": "npm run build && node dist/bot.js watch",
+    "test": "tsx --test test/*.test.ts",
+    "coverage": "tsx --test --experimental-test-coverage --test-coverage-exclude=test/** --test-coverage-exclude=lib/web/vendor/** test/*.test.ts",
     "lint": "eslint ."
   },
   "devDependencies": {
     "@eslint/js": "9.39.5",
+    "@types/node": "^22.15.0",
     "eslint": "9.39.5",
-    "globals": "15.15.0"
+    "globals": "15.15.0",
+    "tsx": "^4.23.15",
+    "typescript": "^5.8.3",
+    "typescript-eslint": "^8.31.0"
   }
 }

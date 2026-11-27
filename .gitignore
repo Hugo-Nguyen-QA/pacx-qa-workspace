@@ -1,3 +1,6 @@
+# compiled TypeScript output
+dist/
+
 # runtime state (per machine)
 state/
 gates/
@@ -15,11 +18,10 @@ config/*.tmp
 config/firebase-sa.json
 firebase-sa*.json
 
-
 # npm
 node_modules/
 coverage/
-# runtime data of other projects (bot.mjs --project <id>)
+# runtime data of other projects (bot --project <id>)
 projects/
 config/firebase-web.json
 firebase-web*.json
