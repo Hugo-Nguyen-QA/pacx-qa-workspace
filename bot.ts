@@ -2406,18 +2406,37 @@ function dashboardAction(o: Record<string, any> = {}): any {
     if (busyMsg) return { message: busyMsg };
     const entry: { at: number; pid: number | undefined | null } = { at: Date.now(), pid: null };
     dashBgTasks.set(o.action, entry);
-    fetch(`http://127.0.0.1:3000/api/smoke?mode=${mode}`, { method: 'POST', headers: { 'x-pacx-dash': '1' }, signal: AbortSignal.timeout(2500) })
-      .catch(() => {
-        const authCli = path.join(cfg.authBot?.root || 'S:\\work-space\\pacx-auth-bot', cfg.authBot?.cli || 'dist/cli.js');
-        if (fs.existsSync(authCli)) {
-          const cliArgs = mode === 'full' ? [authCli, 'matrix', '--site', 'all', '--parallel'] : [authCli, 'smoke', '--site', 'all', '--flows', 'login-all,cart', '--parallel'];
-          const child = spawn(process.execPath, cliArgs, { cwd: path.dirname(path.dirname(authCli)), detached: true, stdio: 'ignore', windowsHide: true });
-          entry.pid = child.pid;
-          child.unref();
+    return (async () => {
+      try {
+        const res = await fetch(`http://127.0.0.1:3000/api/smoke?mode=${mode}`, {
+          method: 'POST',
+          headers: { 'x-pacx-dash': '1' },
+          signal: AbortSignal.timeout(2500),
+        });
+        const body: any = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(body?.error || `HTTP ${res.status}`);
+        if (body?.status === 'busy') {
+          return { message: body.message || 'Một lượt Smoke/Impact đang chạy trên trello-claude-bot (:3000)...' };
         }
-      });
-    log('smoke', `dashboard: triggered ${mode}`);
-    return { message: mode === 'full' ? 'Đã kích hoạt Full Smoke Matrix 4 Sites (Login+Đăng ký+Pay + Regression)...' : 'Đã kích hoạt Smoke Nhanh + Regression Specs cho 4 Sites...' };
+        log('smoke', `dashboard: triggered ${mode} via :3000`);
+        return {
+          message: body?.message || (mode === 'full' ? 'Đã kích hoạt Full Smoke Matrix 4 Sites (Login+Đăng ký+Pay + Regression)...' : 'Đã kích hoạt Smoke Nhanh + Regression Specs cho 4 Sites...'),
+        };
+      } catch {
+        const authCli = path.join(cfg.authBot?.root || 'S:\\work-space\\pacx-auth-bot', cfg.authBot?.cli || 'dist/cli.js');
+        if (!fs.existsSync(authCli)) throw new Error('auth-bot CLI chưa build: ' + authCli);
+        const cliArgs = mode === 'full' ? [authCli, 'matrix', '--site', 'all', '--parallel'] : [authCli, 'smoke', '--site', 'all', '--flows', 'login-all,cart', '--parallel'];
+        const child = spawn(process.execPath, cliArgs, { cwd: path.dirname(path.dirname(authCli)), detached: true, stdio: 'ignore', windowsHide: true });
+        entry.pid = child.pid;
+        child.unref();
+        log('smoke', `dashboard: triggered ${mode} via auth-bot fallback (pid ${child.pid})`);
+        return {
+          message: mode === 'full'
+            ? `Đã kích hoạt Full Matrix 4 Sites trực tiếp qua pacx-auth-bot (pid ${child.pid})...`
+            : `Đã kích hoạt Smoke Nhanh 4 Sites trực tiếp qua pacx-auth-bot (pid ${child.pid})...`,
+        };
+      }
+    })();
   }
   if (o.action === 'open-pacx-chrome') {
     const busyMsg = isBgBusy('open-pacx-chrome', 4000);
@@ -3158,7 +3177,7 @@ function nightlyBackup() {
   const ts = new Date().toISOString();
   // its own process: git (and a slow push) must never freeze the dashboard that runs in this watch/dashboard process
   recordBackup(RUN, day.slice(0, 10), { started: ts, at: ts }); // prevent duplicate spawn while child runs
-  const child = spawn(process.execPath, [path.join(HERE, 'bot.mjs'), 'backup'], { cwd: HERE, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+  const child = spawn(process.execPath, botEntryArgs(['backup']), { cwd: HERE, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
   let out = ''; child.stdout.on('data', (d) => { out += d; }); child.stderr.on('data', (d) => { out += d; });
   child.on('close', (code) => log('backup', (code === 0 ? '' : 'lỗi (exit ' + code + ') ') + (out.trim().split(/\r?\n/)[0] || '')));
 }
@@ -3368,7 +3387,7 @@ if (cmd === 'run') {
 } else if (cmd === 'launch') {
   const pass = rest.filter((a, i) => a.startsWith('--') || VALUE_FLAGS.has(rest[i - 1]));
   for (const id of positional) {
-    const args = ['/c', 'start', `"PACX #${id}"`, 'cmd', '/k', 'node', `"${path.join(HERE, 'bot.mjs')}"`, 'run', id, ...pass.map((x) => (/\s/.test(x) ? `"${x}"` : x))];
+    const args = ['/c', 'start', `"PACX #${id}"`, 'cmd', '/k', 'node', ...botEntryArgs(['run', id]).map((x) => (/\s/.test(x) ? `"${x}"` : x)), ...pass.map((x) => (/\s/.test(x) ? `"${x}"` : x))];
     spawn('cmd', args, { cwd: HERE, shell: false, detached: true, stdio: 'ignore', windowsVerbatimArguments: true }).unref();
     console.log(`#${id}: session window opened`);
   }
