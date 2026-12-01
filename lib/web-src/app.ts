@@ -931,12 +931,26 @@
     var glossFor = function (terms) { return '<details class="gloss-mini"><summary>Các chỉ số nghĩa là gì?</summary><dl>' + terms.map(function (k) { return '<dt>' + esc(k) + '</dt><dd>' + esc(GLOSS[k] || '') + '</dd>'; }).join('') + '</dl></details>'; };
 
     /* ----- Unit ----- */
+    var unitRows = [
+      ['backend', 'Backend Jest'],
+      ['portal', 'Portal Jest'],
+      ['storefront', 'Storefront Jest'],
+    ];
+    var unitFailures: any[] = u
+      ? unitRows.reduce(function (acc: any[], pair) {
+          var sub = u[pair[0]];
+          if (sub && sub.failures && sub.failures.length) {
+            sub.failures.forEach(function (f) { acc.push({ part: pair[0], file: f.file, tests: f.tests, message: f.message }); });
+          }
+          return acc;
+        }, [] as any[])
+      : [];
     var unitBody = pane('Thiết lập lần chạy',
       '<div class="fgrid">' +
-        fld('Phạm vi', '<select id="autoUnitTarget"><option value="backend">PACX Backend Jest (S:\\JOB\\PACX\\PACX)</option><option value="all">Tất cả (PACX Backend + QA Bots)</option><option value="workspace">Chỉ QA Bots Workspace</option></select>') +
-        fld('Lọc file test', '<input type="text" id="autoUnitScope" placeholder="vd: order|cart|auth">', { hint: 'Để trống để chạy tất cả' }) +
+        fld('Phạm vi', '<select id="autoUnitTarget"><option value="all" selected>Toàn bộ dự án PACX (Backend + Portal + Storefront)</option><option value="backend">Chỉ PACX Backend (Jest)</option><option value="portal">Chỉ PACX Portal (Jest)</option><option value="storefront">Chỉ PACX Storefront (Jest)</option></select>') +
+        fld('Lọc file test', '<input type="text" id="autoUnitScope" placeholder="vd: order|cart|auth">', { hint: 'Để trống để chạy tất cả trong S:\\JOB\\PACX\\PACX' }) +
       '</div>' +
-      '<div class="fact"><button type="button" class="btn primary" data-autostart="unit"' + dis(uBusy) + '>' + IC.play + (uBusy ? 'Đang chạy...' : 'Chạy Unit Test') + '</button></div>') +
+      '<div class="fact"><button type="button" class="btn primary" data-autostart="unit"' + dis(uBusy) + '>' + IC.play + (uBusy ? 'Đang chạy...' : 'Chạy Unit Test PACX') + '</button></div>') +
       pane('Kết quả lần chạy gần nhất', u
         ? '<div class="stats">' +
             stat('Kết quả', u.overall, '', statusClass(u.overall)) +
@@ -946,10 +960,16 @@
             stat('Thời lượng', ((u.summary.durationMs || 0) / 1000).toFixed(1) + 's') +
           '</div>' +
           '<dl class="kv">' +
-            (u.workspace ? '<dt>Workspace</dt><dd>' + pill(u.workspace.status) + ' ' + esc(u.workspace.passed + '/' + ((u.workspace.passed || 0) + (u.workspace.failed || 0)) + ' test') + '</dd>' : '') +
-            (u.backend ? '<dt>Backend Jest</dt><dd>' + pill(u.backend.status) + ' ' + esc((u.backend.suitesPassed || 0) + ' suite pass, ' + (u.backend.suitesSkipped || 0) + ' bỏ qua (cần DB), ' + (u.backend.suitesFailed || 0) + ' lỗi') + (u.backend.dbSkippedReason ? '<div class="small muted">' + esc(u.backend.dbSkippedReason) + '</div>' : '') + '</dd>' : '') +
+            unitRows.map(function (pair) {
+              var sub = u[pair[0]];
+              if (!sub) return '';
+              return '<dt>' + esc(pair[1]) + '</dt><dd>' + pill(sub.status) + ' ' +
+                esc((sub.suitesPassed || 0) + ' suite pass, ' + (sub.suitesSkipped || 0) + ' bỏ qua, ' + (sub.suitesFailed || 0) + ' lỗi (' + (sub.passed || 0) + ' pass / ' + (sub.failed || 0) + ' fail)') +
+                (sub.dbSkippedReason ? '<div class="small muted">' + esc(sub.dbSkippedReason) + '</div>' : '') +
+                '</dd>';
+            }).join('') +
           '</dl>' +
-          (u.backend && u.backend.failures && u.backend.failures.length ? '<details><summary class="small">' + u.backend.failures.length + ' suite lỗi</summary><ul class="reasons">' + u.backend.failures.slice(0, 6).map(function (f) { return '<li><code>' + esc(f.file) + '</code>: ' + esc((f.tests || []).join(', ') || f.message) + '</li>'; }).join('') + '</ul></details>' : '') +
+          (unitFailures.length ? '<details><summary class="small">' + unitFailures.length + ' suite lỗi</summary><ul class="reasons">' + unitFailures.slice(0, 12).map(function (f) { return '<li><code>' + esc(f.part + '/' + f.file) + '</code>: ' + esc((f.tests || []).join(', ') || f.message) + '</li>'; }).join('') + '</ul></details>' : '') +
           updated(u.endedAt, '', 'unit')
         : '<div class="empty">Chưa chạy Unit Test qua dashboard.</div>');
 
@@ -1035,16 +1055,33 @@
     var dayNames = [[1, 'T2'], [2, 'T3'], [3, 'T4'], [4, 'T5'], [5, 'T6'], [6, 'T7'], [0, 'CN']];
     var suiteNames = [['unit', 'Unit Test'], ['api', 'API Test'], ['security', 'Security Headers'], ['perf', 'Load nhẹ']];
     var tun = mt && mt.tunnel;
-    var tunHtml = tun && tun.configured
-      ? ' ' + pill(tun.active ? 'PASS' : 'WARN', tun.active ? 'SSH Tunnel :' + tun.localPort + ' ONLINE' : 'SSH Tunnel :' + tun.localPort + ' ĐÓNG') +
-        (!tun.active ? ' ' + actBtn({ action: 'open-mongo-tunnel' }, 'Mở SSH Tunnel (:' + tun.localPort + ')', '', '', '', 'Mở kết nối SSH tunnel tới DB test qua bastion đã cấu hình') : '')
+    var tunList = mt && Array.isArray(mt.tunnels) && mt.tunnels.length
+      ? mt.tunnels
+      : (tun && tun.configured ? [{ id: 'sg', label: 'DB SG', localHost: '127.0.0.1', localPort: tun.localPort, active: tun.active }] : []);
+    var anyTunClosed = tunList.some(function (t) { return !t.active; });
+    var tunAllBtn = tunList.length && anyTunClosed
+      ? ' ' + actBtn({ action: 'open-mongo-tunnel', site: 'ALL' }, 'Mở tất cả SSH (' + tunList.map(function (t) { return String(t.id || '').toUpperCase(); }).join('/') + ')', '', '', '', 'Mở song song các SSH tunnel local để Compass / Unit Test / MCP dùng chung không block nhau')
+      : '';
+    var tunListHtml = tunList.length
+      ? '<div class="small" style="margin-top:6px;display:flex;flex-wrap:wrap;align-items:center;gap:6px"><b>SSH Tunnel dùng chung (Compass · Test · MCP):</b> ' +
+        tunList.map(function (t) {
+          var hostPort = (t.localHost || '127.0.0.1') + ':' + t.localPort;
+          var label = (t.label || String(t.id || '').toUpperCase()) + ' ' + hostPort;
+          return '<span style="display:inline-flex;align-items:center;gap:4px">' +
+            pill(t.active ? 'PASS' : 'WARN', label + (t.active ? ' ONLINE' : ' ĐÓNG')) +
+            copyBtn(hostPort, 'Copy ' + hostPort) +
+            (!t.active ? actBtn({ action: 'open-mongo-tunnel', site: t.id }, 'Mở', '', '', '', 'Mở SSH tunnel ' + label) : '') +
+            '</span>';
+        }).join('') +
+        '<span class="muted">· Trong MongoDB Compass <b>tắt SSH</b> và trỏ thẳng Hostname:Port local ở trên để kết nối nhiều DB cùng lúc không block nhau.</span></div>'
       : '';
     var mongoHtml = mt
       ? '<div class="banner' + (mt.status === 'usable' ? '' : mt.status === 'refused' ? ' is-bad' : ' is-warn') + '" style="margin-bottom:10px"><div class="grow"><b>MONGODB_TEST_URL (Backend DB Tests):</b> ' +
         pill(mt.status === 'usable' ? 'PASS' : mt.status === 'refused' ? 'FAIL' : 'WAITING', mt.status === 'usable' ? 'Hợp lệ (' + mt.database + ')' : mt.status === 'refused' ? 'Bị từ chối' : 'Chưa cấu hình (đang skip DB)') +
-        tunHtml +
+        tunAllBtn +
         ' <span class="small muted">' + esc(mt.reason) + '</span>' +
-        (mt.status !== 'usable' ? '<div class="small muted" style="margin-top:4px">Thêm 1 dòng vào <code>backend/.env</code> (DB tên kết thúc bằng <code>-test</code>): <code>MONGODB_TEST_URL=mongodb://127.0.0.1:27017/pi-ecom-test</code> ' + copyBtn('MONGODB_TEST_URL=mongodb://127.0.0.1:27017/pi-ecom-test', 'Copy mẫu') + '</div>' : '<div class="small muted" style="margin-top:4px">Đã cấu hình &amp; ẩn thông tin kết nối.' + (tun && tun.configured ? ' · Unit Test tự bật SSH tunnel khi chạy' : '') + '</div>') +
+        (mt.status !== 'usable' ? '<div class="small muted" style="margin-top:4px">Thêm 1 dòng vào <code>backend/.env</code> (DB tên kết thúc bằng <code>-test</code>): <code>MONGODB_TEST_URL=mongodb://127.0.0.1:27018/pi-ecom-test</code> ' + copyBtn('MONGODB_TEST_URL=mongodb://127.0.0.1:27018/pi-ecom-test', 'Copy mẫu') + '</div>' : '<div class="small muted" style="margin-top:4px">Đã cấu hình &amp; ẩn thông tin kết nối.' + (tun && tun.configured ? ' · Unit Test tự bật SSH tunnel khi chạy' : '') + '</div>') +
+        tunListHtml +
         '</div></div>'
       : '';
     var schedHtml = '<div class="fgrid">' +

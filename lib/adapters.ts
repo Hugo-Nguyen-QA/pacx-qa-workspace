@@ -18,6 +18,7 @@ import { REPO_ROOT } from './env.js';
 import { readActivity, activityOfJob, describeTool } from './activity.js';
 import { loadRegistry } from './projects.js';
 import { getWindowsDesktopName } from './pw/browser.js';
+import { readMongoTunnelProfiles } from './automation-suites.js';
 
 const WORKSPACE_ROOT = REPO_ROOT;
 
@@ -97,24 +98,34 @@ const daemonProbeCache: Record<string, any> = {
 
 export async function refreshDaemonProbes() {
   const genericBots = loadRegistry().bots.filter((b) => b.enabled && b.adapter === 'generic' && b.port && b.health);
-  const tunnelCfg = readJsonSafe(path.join(WORKSPACE_ROOT, 'state', 'mongo-tunnel.json'), null);
-  const [authStatus, trelloDiag, chromeCdp, desktopName, tunnelOpen, ...generic] = await Promise.all([
+  const tunnelProfiles = readMongoTunnelProfiles(WORKSPACE_ROOT);
+  const [authStatus, trelloDiag, chromeCdp, desktopName, tunnelResults, ...generic] = await Promise.all([
     probeHttpJson('http://127.0.0.1:3888/api/status'),
     probeHttpJson('http://127.0.0.1:3000/diag'),
     probeHttpJson('http://127.0.0.1:9222/json/version'),
     getWindowsDesktopName(),
-    tunnelCfg?.localPort ? probeTcpLocal(tunnelCfg.localPort, tunnelCfg.localHost || '127.0.0.1') : Promise.resolve(false),
+    Promise.all(tunnelProfiles.map(async (p) => ({
+      id: p.id,
+      label: p.label,
+      localHost: p.localHost,
+      localPort: p.localPort,
+      useProxyJump: p.useProxyJump,
+      configured: true,
+      active: await probeTcpLocal(p.localPort, p.localHost),
+    }))),
     ...genericBots.map((b) => probeHealth(`http://127.0.0.1:${b.port}${b.health}`)),
   ]);
   daemonProbeCache.authBot = authStatus;
   daemonProbeCache.trelloBot = trelloDiag;
   daemonProbeCache.chromeCdp = chromeCdp;
   daemonProbeCache.desktopName = desktopName;
-  daemonProbeCache.mongoTunnel = tunnelCfg
+  const primary = tunnelResults[0] || null;
+  daemonProbeCache.mongoTunnel = tunnelProfiles.length
     ? {
         configured: true,
-        active: Boolean(tunnelOpen),
-        localPort: Number(tunnelCfg.localPort || 27018),
+        active: Boolean(primary?.active),
+        localPort: Number(primary?.localPort || 27018),
+        tunnels: tunnelResults,
       }
     : null;
   daemonProbeCache.generic = Object.fromEntries(genericBots.map((b, i) => [b.id, generic[i]]));

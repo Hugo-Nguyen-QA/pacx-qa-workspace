@@ -19,6 +19,9 @@ import {
   clearSmokeBaseline,
   inspectBackendMongoTestConfig,
   readMongoTunnelConfig,
+  readMongoTunnelProfiles,
+  ensureMongoTestTunnel,
+  ensureAllMongoTunnels,
   loadAutomationSchedule,
   saveAutomationSchedule,
   shouldRunScheduledAutomation,
@@ -398,6 +401,61 @@ test('buildAutomationRollup ranks worst verdict, flags stale and DB-skip warning
   fsm.rmSync(dir, { recursive: true, force: true });
 });
 
+test('runUnitTestSuite target=all runs PACX backend+portal+storefront Jest and skips QA workspace tests', async () => {
+  const { runUnitTestSuite, buildAutomationRollup } = await import('../lib/automation-suites.js');
+  const tmpPacx = fs.mkdtempSync(path.join(os.tmpdir(), 'pacx-src-unit-'));
+  const tmpRun = fs.mkdtempSync(path.join(os.tmpdir(), 'pacx-run-unit-'));
+  try {
+    const srcRoot = path.join(tmpPacx, 'project', 'source', 'pi-ecom-system');
+    for (const [sub, passed, failed, skipped] of [['backend', 3, 0, 0], ['portal', 2, 0, 0], ['storefront', 4, 1, 0]] as const) {
+      const jestDir = path.join(srcRoot, sub, 'node_modules', 'jest', 'bin');
+      fs.mkdirSync(jestDir, { recursive: true });
+      fs.writeFileSync(
+        path.join(jestDir, 'jest.js'),
+        `const fs = require('fs');
+const outArg = process.argv.find((a) => a.startsWith('--outputFile='));
+const outFile = outArg.slice('--outputFile='.length);
+const payload = {
+  numPassedTestSuites: ${failed ? 0 : 1},
+  numFailedTestSuites: ${failed ? 1 : 0},
+  numPendingTestSuites: 0,
+  numPassedTests: ${passed},
+  numFailedTests: ${failed},
+  numPendingTests: ${skipped},
+  testResults: ${failed ? `[{ name: ${JSON.stringify(path.join(srcRoot, sub, 'src', 'sample.test.ts'))}, status: 'failed', assertionResults: [{ status: 'failed', fullName: 'broken unit spec' }] }]` : '[]'}
+};
+fs.writeFileSync(outFile, JSON.stringify(payload));
+process.exit(${failed ? 1 : 0});
+`
+      );
+    }
+
+    const res: any = await runUnitTestSuite({
+      qaRoot: path.join(tmpPacx, 'nonexistent-qa-root'),
+      pacxRoot: tmpPacx,
+      runDir: tmpRun,
+      target: 'all',
+    });
+
+    assert.equal(res.workspace, null, 'target=all must run PACX project only, never QA workspace tests');
+    assert.equal(res.backend.passed, 3);
+    assert.equal(res.portal.passed, 2);
+    assert.equal(res.storefront.passed, 4);
+    assert.equal(res.storefront.failed, 1);
+    assert.equal(res.summary.passed, 9);
+    assert.equal(res.summary.failed, 1);
+    assert.equal(res.overall, 'FAIL');
+
+    const rollup: any = buildAutomationRollup({ unit: res });
+    const unitRow = rollup.rows.find((r: any) => r.key === 'unit');
+    assert.equal(unitRow.verdict, 'FAIL');
+    assert.ok(unitRow.problems.some((p: string) => /Storefront Jest: 1 test lỗi/.test(p)));
+  } finally {
+    fs.rmSync(tmpPacx, { recursive: true, force: true });
+    fs.rmSync(tmpRun, { recursive: true, force: true });
+  }
+});
+
 test('partitionJestTestFiles separates parallel non-DB specs from sequential setupTestDB specs', () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'pacx-jestpart-'));
   try {
@@ -409,6 +467,62 @@ test('partitionJestTestFiles separates parallel non-DB specs from sequential set
     assert.deepEqual(p.nonDbFiles, ['src/modules/order/order.service.test.ts']);
     assert.deepEqual(p.dbFiles, ['src/modules/auth/auth.integration.test.ts']);
   } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('readMongoTunnelProfiles merges non-secret SG/MY/TH SSH configs and ensureMongoTestTunnel honors masked URL port', async () => {
+  const net = await import('node:net');
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'pacx-multitun-'));
+  const backendDir = path.join(tmp, 'project', 'source', 'pi-ecom-system', 'backend');
+  const runDir = path.join(tmp, 'run');
+  fs.mkdirSync(backendDir, { recursive: true });
+  fs.mkdirSync(path.join(runDir, 'state'), { recursive: true });
+  const srv1 = net.createServer();
+  const srv2 = net.createServer();
+  await new Promise<void>((r) => srv1.listen(0, '127.0.0.1', () => r()));
+  await new Promise<void>((r) => srv2.listen(0, '127.0.0.1', () => r()));
+  const p1 = (srv1.address() as any).port;
+  const p2 = (srv2.address() as any).port;
+  const prevUrl = process.env.MONGODB_TEST_URL;
+  delete process.env.MONGODB_TEST_URL;
+  try {
+    const integFile = path.join(tmp, 'integrations.json');
+    fs.writeFileSync(path.join(runDir, 'state', 'mongo-tunnel.json'), JSON.stringify({
+      localPort: p1, remoteHost: '10.2.12.2', remotePort: 27017, sshHost: '10.1.30.2', sshPort: 23356, sshUser: 'heysheep01', identityFile: 'C:/key',
+    }));
+    fs.writeFileSync(integFile, JSON.stringify({
+      databases: [
+        { id: 'sg', favorite: 'DB SG', username: 'secret_u1', password: 'secret_p1', ssh: { enabled: true, useProxyJump: false, jumpHost: '10.1.30.2', jumpPort: 23356, jumpUser: 'heysheep01', targetHost: '10.2.12.2', targetPort: 27017, localPort: p1, keyFile: 'C:/key' } },
+        { id: 'my', favorite: 'DB MY', username: 'secret_u2', password: 'secret_p2', ssh: { enabled: true, useProxyJump: true, jumpHost: '10.1.30.2', jumpPort: 23356, jumpUser: 'heysheep01', targetHost: '10.1.61.18', targetPort: 2222, targetUser: 'adminos', localPort: p2, keyFile: 'C:/key' } },
+      ],
+    }));
+
+    const profiles = readMongoTunnelProfiles(runDir, { integrationsFile: integFile });
+    assert.deepEqual(profiles.map((p) => [p.id, p.localPort, p.useProxyJump]), [
+      ['sg', p1, false],
+      ['my', p2, true],
+    ]);
+    assert.ok(!JSON.stringify(profiles).includes('secret_u2'));
+    assert.ok(!JSON.stringify(profiles).includes('secret_p2'));
+
+    fs.writeFileSync(path.join(backendDir, '.env'), `MONGODB_TEST_URL=mongodb://u1:s3cr3t@127.0.0.1:${p1}/pacx-qa-test?directConnection=true\n`);
+    const tunMatch: any = await ensureMongoTestTunnel(runDir, { pacxRoot: tmp, integrationsFile: integFile });
+    assert.equal(tunMatch.active, true);
+    assert.notEqual(tunMatch.skipped, true, 'must check raw port instead of redacted maskedUrl');
+
+    fs.writeFileSync(path.join(backendDir, '.env'), 'MONGODB_TEST_URL=mongodb://u1:s3cr3t@127.0.0.1:27017/pacx-qa-test\n');
+    const tunDiff: any = await ensureMongoTestTunnel(runDir, { pacxRoot: tmp, integrationsFile: integFile });
+    assert.equal(tunDiff.skipped, true);
+
+    const allRes = await ensureAllMongoTunnels(runDir, { integrationsFile: integFile });
+    assert.equal(allRes.ok, true);
+    assert.equal(allRes.activeCount, 2);
+  } finally {
+    if (prevUrl !== undefined) process.env.MONGODB_TEST_URL = prevUrl;
+    else delete process.env.MONGODB_TEST_URL;
+    await new Promise<void>((r) => srv1.close(() => r()));
+    await new Promise<void>((r) => srv2.close(() => r()));
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });

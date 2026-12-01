@@ -12,7 +12,7 @@
   var PROPS = [['desk', 'Bàn làm việc + tủ máy'], ['vault', 'Két sắt (bảo mật)'], ['board', 'Bảng Trello'], ['rack', 'Tủ máy chủ + ăng-ten']];
   var BUILTIN = { self: 'Bot điều phối', auth: 'Có sẵn', trello: 'Có sẵn', devwatch: 'Có sẵn' };
   var PALETTE = ['#14b8a6', '#f97316', '#8b5cf6', '#ec4899', '#0ea5e9', '#84cc16', '#eab308', '#ef4444'];
-  var st: Record<string, any> = { me: null, model: null, saved: null, savedIds: { projects: {}, bots: {} }, intg: null, intgSaved: null, intgMeta: null, intgEdit: null, intgTest: {}, intgBusy: false, dbShowPw: {}, authSt: null, vaultForm: { pin: '' }, msg: null, log: [], busy: false, edit: null, pw: false, showPw: false, probe: {}, loginErr: '', tried: false };
+  var st: Record<string, any> = { me: null, model: null, saved: null, savedIds: { projects: {}, bots: {} }, intg: null, intgSaved: null, intgMeta: null, intgEdit: null, intgTest: {}, intgBusy: false, dbShowPw: {}, pmEditKey: false, authSt: null, vaultForm: { pin: '' }, msg: null, log: [], busy: false, edit: null, pw: false, showPw: false, probe: {}, loginErr: '', tried: false };
 
   /* ---------- server ---------- */
   function api(path, body?) {
@@ -48,6 +48,10 @@
       postman: {
         enabled: data.postman && data.postman.enabled !== false,
         mode: (data.postman && data.postman.mode) || 'remote-minimal',
+        workspaceId: (data.postman && data.postman.workspaceId) || '',
+        workspaceName: (data.postman && data.postman.workspaceName) || '',
+        accountUser: (data.postman && data.postman.accountUser) || '',
+        teamName: (data.postman && data.postman.teamName) || '',
         apiKey: '',
         clearApiKey: false,
       },
@@ -80,6 +84,7 @@
     st.intgSaved = JSON.stringify(clean);
     st.intg = JSON.parse(st.intgSaved);
     st.intgMeta = data;
+    st.pmEditKey = false;
   }
   var intgDirty = function () { return Boolean(st.intg) && JSON.stringify(st.intg) !== st.intgSaved; };
   var dirty = function () { var d = Boolean(st.model) && JSON.stringify(st.model) !== st.saved; window.__pacxDirty = d || intgDirty(); return d; };
@@ -141,7 +146,7 @@
     var me = st.me;
     if (!me) { el.innerHTML = '<div class="card"><p class="muted">Đang tải...</p></div>'; return; }
     if (!me.hasAccount) {
-      el.innerHTML = '<div class="card cfgx-login"><h2>Chưa có tài khoản quản trị</h2><p>Tạo tài khoản trên máy đang chạy bot:</p><p><code>node bot.mjs admin create hugo</code></p><p class="small muted">Lệnh in mật khẩu ngẫu nhiên một lần.</p></div>';
+      el.innerHTML = '<div class="card cfgx-login"><h2>Chưa có tài khoản quản trị</h2><p>Tạo tài khoản trên máy đang chạy bot:</p><p><code>node dist/bot.js admin create hugo</code></p><p class="small muted">Lệnh in mật khẩu ngẫu nhiên một lần.</p></div>';
       return;
     }
     if (!me.user) { el.innerHTML = loginHtml(); var u = document.getElementById('cfgUser'); if (u && !u.value) u.focus(); return; }
@@ -160,7 +165,7 @@
       (st.loginErr ? '<p class="cfgx-err" role="alert">' + esc(st.loginErr) + '</p>' : '') +
       (me.lockedMin ? '<p class="cfgx-err" role="alert">Sai quá nhiều lần, thử lại sau ' + me.lockedMin + ' phút.</p>' : '') +
       '<button type="submit" class="btn primary cfgx-wide"' + (st.busy ? ' disabled' : '') + '>' + (st.busy ? 'Đang kiểm tra...' : 'Đăng nhập') + '</button>' +
-      '<p class="small muted" style="margin:10px 0 0">Quên mật khẩu: chạy <code>node bot.mjs admin reset</code> trên máy chạy bot.</p></form>';
+      '<p class="small muted" style="margin:10px 0 0">Quên mật khẩu: chạy <code>node dist/bot.js admin reset</code> trên máy chạy bot.</p></form>';
   }
 
   function renderBar() {
@@ -318,7 +323,7 @@
     if (!r) return '';
     if (r.busy) return '<div class="cfgx-test-msg">Đang kiểm tra kết nối...</div>';
     if (r.ok) {
-      var detail = r.user ? 'Đã xác thực Postman: ' + r.user + (r.team ? ' (' + r.team + ')' : '')
+      var detail = r.user ? 'Đã xác thực Postman: ' + r.user + (r.team ? ' (' + r.team + ')' : '') + (Array.isArray(r.workspaces) && r.workspaces.length ? ' · ' + r.workspaces.length + ' workspace' : '')
         : r.message ? r.message
         : 'Kết nối thành công (' + (r.count || 0) + ' DB: ' + (r.databases || []).slice(0, 6).join(', ') + ((r.databases || []).length > 6 ? ', ...' : '') + ' · ' + (r.tunnelMode || '') + ' · ' + (r.latencyMs || 0) + 'ms)';
       return '<div class="cfgx-test-msg is-ok">' + esc(detail) + '</div>';
@@ -342,20 +347,41 @@
     var pmApiHint = ig.postman.clearApiKey
       ? 'Sẽ xóa API key khi bấm Lưu'
       : pmMeta.hasApiKey
-        ? 'Đã lưu (' + esc(pmMeta.apiKeyMasked || '****') + ') — để trống nếu giữ nguyên'
-        : 'PMAK-... (bắt buộc nếu chọn chế độ API Key)';
+        ? 'Đã nối (' + esc(pmMeta.apiKeyMasked || '****') + (pmMeta.apiKeySource === 'postman-cli' ? ' · từ Postman CLI' : '') + ') — để trống nếu giữ nguyên'
+        : 'PMAK-... (hoặc bấm Kết nối & Lưu nếu đã login Postman CLI)';
+    var pmConnected = ig.postman.enabled && (pmMeta.hasApiKey || pmMeta.cliConnected);
+    var pmBadgeText = !ig.postman.enabled
+      ? 'Đang tắt'
+      : pmMeta.accountUser
+        ? 'Đã kết nối (' + esc(pmMeta.accountUser) + (pmMeta.workspaceName ? ' · ' + esc(pmMeta.workspaceName) : '') + ')'
+        : pmMeta.hasApiKey
+          ? 'Đã lưu API Key'
+          : pmMeta.pluginInstalled
+            ? 'Plugin OAuth sẵn sàng'
+            : 'OAuth sẵn sàng';
+
+    var pmKeyBoxHtml = (pmMeta.hasApiKey || pmMeta.cliConnected) && !ig.postman.clearApiKey && !st.pmEditKey
+      ? '<div class="cfgx-f"><label>Postman API Key</label><div class="cfgx-pw">' +
+        '<span class="chip">Đã nối: <code>' + esc(pmMeta.apiKeyMasked || 'PMAK-...') + '</code>' + (pmMeta.cliConnected ? ' · Postman CLI' : '') + '</span>' +
+        '<button type="button" class="btn sm ghost" data-act="edit-pm-key">Đổi key</button>' +
+        (pmMeta.hasApiKey ? '<button type="button" class="btn sm ghost" data-act="clear-pm-key">Xoá key</button>' : '') +
+        '</div><small class="cfgx-m">Đang dùng key thật đã lưu (không cần dán lại). Muốn tạo key mới: vào <a href="https://go.postman.co/settings/me/api-keys" target="_blank" rel="noopener">Postman API Keys</a>.</small></div>'
+      : '<div class="cfgx-f"><label for="intgPmKey">Postman API Key (tuỳ chọn)</label><div class="cfgx-pw"><input id="intgPmKey" name="pacx_pm_key_nofill" type="text" data-intg="pm" data-k="apiKey" value="' + esc(ig.postman.apiKey) + '" placeholder="' + pmApiHint + '" autocomplete="off" spellcheck="false" data-lpignore="true" data-1p-ignore="true">' +
+        (st.pmEditKey ? '<button type="button" class="btn sm ghost" data-act="cancel-pm-key">Huỷ</button>' : '') +
+        (pmMeta.hasApiKey && !ig.postman.clearApiKey ? '<button type="button" class="btn sm ghost" data-act="clear-pm-key">Xoá key</button>' : '') +
+        '</div><small class="cfgx-m">Lấy key <code>PMAK-...</code> tại <a href="https://go.postman.co/settings/me/api-keys" target="_blank" rel="noopener">go.postman.co/settings/me/api-keys</a> → Generate API Key.</small></div>';
 
     var pmHtml = '<div class="cfgx-intg-sec"><div class="cfgx-intg-sec-h"><b>Postman MCP</b>' +
-      pillSpan(ig.postman.enabled ? (pmMeta.hasApiKey ? 'is-on' : 'is-new') : 'is-down', ig.postman.enabled ? (pmMeta.hasApiKey ? 'Đã lưu API Key' : 'OAuth sẵn sàng') : 'Đang tắt') +
-      '<span class="grow"></span><button type="button" class="btn sm" data-act="test-postman">Kiểm tra Postman</button></div>' +
+      pillSpan(ig.postman.enabled ? (pmConnected ? 'is-on' : 'is-new') : 'is-down', pmBadgeText) +
+      '<span class="grow"></span>' +
+      '<button type="button" class="btn sm primary" data-act="connect-postman">Kết nối &amp; Lưu</button>' +
+      '<button type="button" class="btn sm" data-act="test-postman">Kiểm tra Postman</button></div>' +
       '<div class="cfgx-row">' +
       '<label class="cfgx-toggle"><input type="checkbox" data-intg="pm" data-k="enabled"' + (ig.postman.enabled ? ' checked' : '') + '><span class="cfgx-tg" aria-hidden="true"></span><span><b>Bật kết nối Postman MCP</b><small>Đồng bộ vào mục <code>postman</code> trong <code>mcp_config.json</code></small></span></label>' +
       '<div class="cfgx-f"><label for="intgPmMode">Chế độ kết nối</label><select id="intgPmMode" data-intg="pm" data-k="mode">' +
       pmModeOpts.map(function (o) { return '<option value="' + esc(o[0]) + '"' + (ig.postman.mode === o[0] ? ' selected' : '') + '>' + esc(o[1]) + '</option>'; }).join('') +
       '</select></div>' +
-      '<div class="cfgx-f"><label for="intgPmKey">Postman API Key (tuỳ chọn)</label><div class="cfgx-pw"><input id="intgPmKey" name="pacx_pm_key_nofill" type="text" style="-webkit-text-security:disc" data-intg="pm" data-k="apiKey" value="' + esc(ig.postman.apiKey) + '" placeholder="' + pmApiHint + '" autocomplete="off" data-lpignore="true">' +
-      (pmMeta.hasApiKey && !ig.postman.clearApiKey ? '<button type="button" class="btn sm ghost" data-act="clear-pm-key">Xoá key</button>' : '') +
-      '</div><small class="cfgx-m">' + (ig.postman.mode.indexOf('apikey') >= 0 ? 'Dùng header/env POSTMAN_API_KEY để xác thực.' : 'Dùng OAuth trực tiếp trên Antigravity (MCP Servers > Authenticate), hoặc nhập key để test API.') + '</small></div>' +
+      pmKeyBoxHtml +
       '</div>' + intgTestBadge('postman') + '</div>';
 
     var dbCards = ig.databases.map(function (db, idx) {
@@ -367,6 +393,11 @@
       var sshChip = db.ssh && db.ssh.enabled
         ? '<span class="chip">:' + esc(db.ssh.localPort) + ' · ' + (db.ssh.useProxyJump ? 'SSH đa chặng' : 'SSH jumpbox') + '</span>'
         : '<span class="chip">Kết nối trực tiếp</span>';
+      var compassChip = dst.compassFound
+        ? (dst.compassNeedsSync
+            ? '<span class="cfgx-st is-new" title="Compass hiện đang trỏ ' + esc(dst.compassTarget) + (dst.compassHasSsh ? ' + SSH riêng' : '') + '"><i></i>Compass: ' + esc(dst.compassTarget) + (dst.compassHasSsh ? ' (SSH riêng)' : '') + '</span>'
+            : '<span class="cfgx-st is-on"><i></i>Compass: ' + esc(dst.localEndpoint || '') + '</span>')
+        : '';
       var passPh = db.clearSecret
         ? 'Sẽ xóa mật khẩu khi bấm Lưu'
         : dst.hasPassword
@@ -385,7 +416,7 @@
         intgField('Host MongoDB', 'db', idx, 'host', db.host, { ph: '127.0.0.1' }) +
         intgField('Port MongoDB', 'db', idx, 'port', db.port, { type: 'number' }) +
         intgField('Username DB', 'db', idx, 'username', db.username, { ph: 'lấy từ Compass nếu có' }) +
-        '<div class="cfgx-f"><label>Mật khẩu DB</label><div class="cfgx-pw"><input type="text" name="pacx_db_secret_' + idx + '" style="' + (st.dbShowPw[idx] ? '' : '-webkit-text-security:disc') + '" data-intg="db" data-i="' + idx + '" data-k="password" value="' + esc(db.password) + '" placeholder="' + passPh + '" autocomplete="off" data-lpignore="true" data-1p-ignore="true">' +
+        '<div class="cfgx-f"><label>Mật khẩu DB</label><div class="cfgx-pw"><input type="text" name="pacx_db_secret_' + idx + '" style="' + (st.dbShowPw[idx] ? '' : '-webkit-text-security:disc') + '" data-intg="db" data-i="' + idx + '" data-k="password" data-af-guard="1" readonly value="' + esc(db.password) + '" placeholder="' + passPh + '" autocomplete="new-password" data-lpignore="true" data-1p-ignore="true">' +
         '<button type="button" class="btn sm ghost" data-act="toggle-db-pw" data-i="' + idx + '">' + (st.dbShowPw[idx] ? 'Ẩn' : 'Hiện') + '</button>' +
         (dst.hasPassword && !db.clearSecret ? '<button type="button" class="btn sm ghost" data-act="clear-db-secret" data-i="' + idx + '">Xoá</button>' : '') +
         '</div></div>' +
@@ -411,7 +442,7 @@
       return '<div class="cfgx-db-item">' +
         '<div class="cfgx-db-head">' +
         '<div class="cfgx-db-title"><b>' + esc(db.label || db.id || 'DB mới') + '</b><small>' + esc(dst.maskedUri || (db.host + ':' + db.port)) + '</small></div>' +
-        '<span class="chip">' + (db.readOnly ? 'Read-Only' : 'Read-Write') + '</span>' + sshChip +
+        '<span class="chip">' + (db.readOnly ? 'Read-Only' : 'Read-Write') + '</span>' + sshChip + compassChip +
         pillSpan(readyCls, readyTxt) +
         '<button type="button" class="btn sm" data-act="test-db" data-i="' + idx + '">Kiểm tra SSH + DB</button>' +
         '<button type="button" class="btn sm ghost" data-act="toggle-db" data-i="' + idx + '">' + (open ? 'Thu gọn' : 'Cấu hình') + '</button>' +
@@ -425,7 +456,7 @@
       pillSpan(fba.signedIn ? 'is-on' : 'is-new', vaultOwner + ' · ' + vaultCount + ' mã 2FA') +
       '<span class="grow"></span><button type="button" class="btn sm primary" data-act="google-vault-login">Đăng nhập Google (suga4026...)</button><a class="btn sm ghost" href="https://2fa-cloud-vault.vercel.app/" target="_blank" rel="noopener">Mở Web Vault</a><a class="btn sm ghost" href="http://localhost:3888/" target="_blank" rel="noopener">Mở :3888</a></div>' +
       '<div class="cfgx-row">' +
-      '<div class="cfgx-f is-wide"><label for="intgVaultPin">Master PIN (PACX_VAULT_PIN)</label><div class="cfgx-pw"><input id="intgVaultPin" data-vform="pin" type="password" value="' + esc(st.vaultForm.pin) + '" placeholder="' + (au.pinConfigured ? 'Đã cấu hình (' + esc(au.pinSource) + ') — nhập mới nếu muốn đổi' : 'Nhập PACX_VAULT_PIN để lưu...') + '" autocomplete="off"><button type="button" class="btn sm" data-act="save-vault-pin">Lưu PIN</button>' + (au.pinConfigured && au.pinSource !== 'env' ? '<button type="button" class="btn sm ghost" data-act="clear-vault-pin">Xoá PIN</button>' : '') + '<button type="button" class="btn sm" data-act="pull-vault-pin">Kéo lại theo tài khoản</button><button type="button" class="btn sm" data-act="clear-vault-old">Xoá dữ liệu cũ</button></div><small class="cfgx-m">1) Nhập <b>PACX_VAULT_PIN</b> rồi bấm <b>Lưu PIN</b>. 2) Bấm <b>Đăng nhập Google</b> (hoặc mở <code>2fa-cloud-vault.vercel.app</code> trên Chrome có Extension) để lấy đúng mã 2FA của tài khoản Google của bạn (vd <code>suga4026@gmail.com</code>).</small></div>' +
+      '<div class="cfgx-f is-wide"><label for="intgVaultPin">Master PIN (PACX_VAULT_PIN)</label><div class="cfgx-pw"><input id="intgVaultPin" data-vform="pin" type="password" data-af-guard="1" readonly value="' + esc(st.vaultForm.pin) + '" placeholder="' + (au.pinConfigured ? 'Đã cấu hình (' + esc(au.pinSource) + ') — nhập mới nếu muốn đổi' : 'Nhập PACX_VAULT_PIN để lưu...') + '" autocomplete="new-password" data-lpignore="true"><button type="button" class="btn sm" data-act="save-vault-pin">Lưu PIN</button>' + (au.pinConfigured && au.pinSource !== 'env' ? '<button type="button" class="btn sm ghost" data-act="clear-vault-pin">Xoá PIN</button>' : '') + '<button type="button" class="btn sm" data-act="pull-vault-pin">Kéo lại theo tài khoản</button><button type="button" class="btn sm" data-act="clear-vault-old">Xoá dữ liệu cũ</button></div><small class="cfgx-m">1) Nhập <b>PACX_VAULT_PIN</b> rồi bấm <b>Lưu PIN</b>. 2) Bấm <b>Đăng nhập Google</b> (hoặc mở <code>2fa-cloud-vault.vercel.app</code> trên Chrome có Extension) để lấy đúng mã 2FA của tài khoản Google của bạn (vd <code>suga4026@gmail.com</code>).</small></div>' +
       '</div>' + intgTestBadge('vault') + '</div>';
 
     wrap.innerHTML = '<section class="card cfgx-intg">' +
@@ -435,7 +466,7 @@
       '<button type="button" class="btn sm" data-act="revert-intg"' + (iDirty ? '' : ' disabled') + '>Hoàn tác</button>' +
       '<button type="button" class="btn sm primary" data-act="save-intg"' + (st.intgBusy ? ' disabled' : '') + '>' + (st.intgBusy ? 'Đang lưu...' : 'Lưu &amp; Đồng bộ MCP') + '</button></div>' +
       pmHtml + vaultHtml +
-      '<div class="cfgx-intg-sec"><div class="cfgx-intg-sec-h"><b>MongoDB Compass &amp; SSH Tunnels</b><span class="grow"></span><button type="button" class="btn sm" data-act="add-db">+ Thêm kết nối DB</button></div>' +
+      '<div class="cfgx-intg-sec"><div class="cfgx-intg-sec-h"><b>MongoDB Compass &amp; SSH Tunnels</b><span class="grow"></span><button type="button" class="btn sm primary" data-act="sync-compass">Mở SSH &amp; Đồng bộ Compass</button><button type="button" class="btn sm" data-act="add-db">+ Thêm kết nối DB</button></div>' + intgTestBadge('compass') +
       '<div class="cfgx-db-list">' + dbCards + '</div><datalist id="cfgCompassFavs">' + favList + '</datalist></div>' +
       '</section>';
   }
@@ -544,8 +575,11 @@
     if (act === 'logout') { if ((dirty() || intgDirty()) && !confirm('Có thay đổi chưa lưu. Vẫn đăng xuất?')) return; return api('/api/admin/logout', {}).then(function () { st.model = null; st.saved = null; st.intg = null; st.intgSaved = null; st.edit = null; st.msg = null; document.body.classList.remove('cfgx-open'); load(); }); }
     if (act === 'toggle-pw') { st.pw = !st.pw; renderBar(); if (st.pw) { var c = document.getElementById('pwCur'); if (c) c.focus(); } return; }
     if (act === 'save-intg') return saveIntegrationsUi();
-    if (act === 'revert-intg') { if (!confirm('Bỏ thay đổi kết nối chưa lưu?')) return; st.intg = JSON.parse(st.intgSaved); st.intgTest = {}; renderIntegrations(); dirty(); return; }
+    if (act === 'revert-intg') { if (!confirm('Bỏ thay đổi kết nối chưa lưu?')) return; st.intg = JSON.parse(st.intgSaved); st.intgTest = {}; st.pmEditKey = false; renderIntegrations(); dirty(); return; }
+    if (act === 'edit-pm-key') { st.pmEditKey = true; renderIntegrations(); var pk = document.getElementById('intgPmKey'); if (pk) pk.focus(); return; }
+    if (act === 'cancel-pm-key' && st.intg) { st.pmEditKey = false; st.intg.postman.apiKey = ''; renderIntegrations(); dirty(); return; }
     if (act === 'test-postman') return runPostmanTest();
+    if (act === 'connect-postman') return runPostmanConnect();
     if (act === 'google-vault-login') {
       window.open('http://localhost:3888/auth/google', 'pacxGoogleAuth', 'width=500,height=640');
       return;
@@ -558,6 +592,7 @@
     if (act === 'toggle-db') { st.intgEdit = st.intgEdit === i ? null : i; renderIntegrations(); return; }
     if (act === 'toggle-db-pw') { st.dbShowPw[i] = !st.dbShowPw[i]; renderIntegrations(); return; }
     if (act === 'test-db') return runDbTest(i);
+    if (act === 'sync-compass') return runCompassSync();
     if (act === 'clear-db-secret' && st.intg && st.intg.databases[i]) { st.intg.databases[i].password = ''; st.intg.databases[i].customUri = ''; st.intg.databases[i].clearSecret = true; renderIntegrations(); dirty(); return; }
     if (act === 'add-db' && st.intg) {
       var usedPorts = {}; st.intg.databases.forEach(function (d) { if (d.ssh && d.ssh.localPort) usedPorts[d.ssh.localPort] = 1; });
@@ -705,6 +740,22 @@
       st.intgTest.postman = r; renderIntegrations();
     }).catch(function (err) { st.intgTest.postman = { ok: false, error: err.message }; renderIntegrations(); });
   }
+  function runPostmanConnect() {
+    if (!st.intg) return;
+    st.intgTest.postman = { busy: true }; renderIntegrations();
+    api('/api/admin/integrations/connect-postman', { apiKey: st.intg.postman.apiKey, mode: st.intg.postman.mode, workspaceId: st.intg.postman.workspaceId }).then(function (r) {
+      if (r.status === 401) return sessionLost();
+      if (r.ok && r.integrations) {
+        adoptIntg(r.integrations);
+        if (r.log) st.log = r.log;
+        st.intgTest.postman = r.connection || { ok: true, message: 'Đã kết nối và lưu cấu hình Postman.' };
+        flash('ok', '<b>Đã kết nối &amp; lưu cấu hình Postman</b> (' + esc((r.integrations.postman && r.integrations.postman.accountUser) || 'Postman') + ')');
+      } else {
+        st.intgTest.postman = { ok: false, error: r.error || (r.errors && r.errors.join(', ')) || 'Không kết nối được Postman' };
+      }
+      render();
+    }).catch(function (err) { st.intgTest.postman = { ok: false, error: err.message }; renderIntegrations(); });
+  }
   function runDbTest(idx) {
     var db = st.intg && st.intg.databases[idx]; if (!db) return;
     if (!db.id) { st.intgTest['db:' + idx] = { ok: false, error: 'Nhập mã site trước khi kiểm tra (hoặc lưu trước)' }; renderIntegrations(); return; }
@@ -719,6 +770,24 @@
       if (r.status === 401) return sessionLost();
       st.intgTest[key] = r; renderIntegrations();
     }).catch(function (err) { st.intgTest[key] = { ok: false, error: err.message }; renderIntegrations(); });
+  }
+  function runCompassSync() {
+    st.intgTest.compass = { busy: true }; renderIntegrations();
+    api('/api/admin/integrations/sync-compass', {}).then(function (r) {
+      if (r.status === 401) return sessionLost();
+      if (r.integrations) adoptIntg(r.integrations);
+      if (r.log) st.log = r.log;
+      var updated = (r.compassSync && r.compassSync.updated) || [];
+      var okSites = (r.results || []).filter(function (x) { return x.ok; }).map(function (x) { return x.site.toUpperCase() + ' (' + x.localEndpoint + ')'; });
+      var failSites = (r.results || []).filter(function (x) { return !x.ok; }).map(function (x) { return x.site.toUpperCase() + ': ' + (x.error || 'lỗi'); });
+      if (r.results) {
+        r.results.forEach(function (res) { if (res && res.site) st.intgTest['db:' + res.site] = res; });
+      }
+      st.intgTest.compass = r.ok
+        ? { ok: true, message: 'Đã mở SSH & đồng bộ Compass (' + updated.map(function (u) { return u.favorite + ' -> ' + u.hostPort; }).join(', ') + '). Nếu Compass đang mở, hãy đóng mở lại (Reload) để dùng ngay.' }
+        : { ok: false, error: 'Đang mở: ' + (okSites.join(', ') || '0') + (failSites.length ? ' · Lỗi: ' + failSites.join('; ') : '') };
+      render();
+    }).catch(function (err) { st.intgTest.compass = { ok: false, error: err.message }; renderIntegrations(); });
   }
 
   function onGateToggle(e) {
@@ -779,8 +848,16 @@
     else if (e.key === 'Escape' && st.edit) { st.edit = null; renderGrid(); renderDrawer(); }
   }
 
+  function unlockAutofillGuard(e) {
+    var t = e && e.target;
+    if (t && t.getAttribute && t.getAttribute('data-af-guard') === '1' && t.hasAttribute('readonly')) {
+      t.removeAttribute('readonly');
+    }
+  }
   function init() {
     var el = root(); if (!el) return;
+    el.addEventListener('pointerdown', unlockAutofillGuard);
+    el.addEventListener('focusin', unlockAutofillGuard);
     el.addEventListener('input', onInput);
     el.addEventListener('change', onInput);
     el.addEventListener('change', onGateToggle);

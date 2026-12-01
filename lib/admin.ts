@@ -98,7 +98,7 @@ export function login(username, password, ip = '?', now = Date.now()) {
   const mins = lockedFor(ip, now);
   if (mins) return { ok: false, error: `Sai mật khẩu quá ${MAX_FAILS} lần. Thử lại sau ${mins} phút.` };
   const acc = readAccount();
-  if (!acc) return { ok: false, error: 'Chưa có tài khoản quản trị. Trên máy chạy bot, chạy: node bot.mjs admin create <tên>' };
+  if (!acc) return { ok: false, error: 'Chưa có tài khoản quản trị. Trên máy chạy bot, chạy: node dist/bot.js admin create <tên>' };
   // the scrypt check always runs, so the answer time does not tell whether the username exists
   const pwOk = verifyPassword(password, acc.hash);
   const good = String(username || '').toLowerCase() === acc.username.toLowerCase() && pwOk;

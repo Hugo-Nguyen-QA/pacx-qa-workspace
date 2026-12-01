@@ -1302,9 +1302,32 @@ export function startDashboard(ctx: Record<string, any>, port: number, refreshSe
               .then((r) => json(200, r), (e) => json(400, { ok: false, error: String(e?.message || e) }));
             return;
           }
+          if (pathname === '/api/admin/integrations/connect-postman') {
+            integrations.connectAndSavePostman({ apiKey: o.apiKey, mode: o.mode, workspaceId: o.workspaceId })
+              .then((r: any) => {
+                if (r?.ok) {
+                  try {
+                    const p = integrations.defaultPaths().settingsFile;
+                    const rawIntg = JSON.parse(fs.readFileSync(p, 'utf8'));
+                    queueFirestoreSync('qa_config', 'integrations', rawIntg, { runDir, rootDir: ctx.HERE || runDir });
+                  } catch { /* non-fatal */ }
+                  admin.auditLog(runDir, `connect-postman user=${user} account=${r.integrations?.postman?.accountUser || ''} ws=${r.integrations?.postman?.workspaceId || ''}`);
+                }
+                return json(r?.ok ? 200 : 400, { ...r, log: admin.readAuditLog(runDir) });
+              }, (e) => json(400, { ok: false, error: String(e?.message || e) }));
+            return;
+          }
           if (pathname === '/api/admin/integrations/test-mongo') {
             integrations.testMongoConnection(o.site, { password: o.password, customUri: o.customUri, db: o.db })
               .then((r) => json(200, r), (e) => json(400, { ok: false, error: String(e?.message || e) }));
+            return;
+          }
+          if (pathname === '/api/admin/integrations/sync-compass') {
+            integrations.connectAllMongoForCompass()
+              .then((r: any) => {
+                admin.auditLog(runDir, `sync-compass user=${user} updated=${(r.compassSync?.updated || []).map((u: any) => `${u.id}:${u.hostPort}`).join(',')}`);
+                return json(200, { ...r, log: admin.readAuditLog(runDir) });
+              }, (e) => json(400, { ok: false, error: String(e?.message || e) }));
             return;
           }
           if (pathname === '/api/admin/auth/firebase-pull' || pathname === '/api/admin/auth/firebase-login' || pathname === '/api/admin/auth/vault-clear' || pathname === '/api/admin/auth/vault-pin') {

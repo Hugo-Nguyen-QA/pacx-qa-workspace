@@ -67,7 +67,7 @@ import {
   setSuiteRunningState,
   saveSmokeBaseline,
   clearSmokeBaseline,
-  ensureMongoTestTunnel,
+  ensureAllMongoTunnels,
   loadAutomationSchedule,
   saveAutomationSchedule,
   shouldRunScheduledAutomation,
@@ -3050,15 +3050,27 @@ function dashboardAction(o: Record<string, any> = {}): any {
   }
   if (o.action === 'open-mongo-tunnel') {
     return (async () => {
-      const res = await ensureMongoTestTunnel(RUN, { pacxRoot: PACX });
+      const siteFilter = o.site && String(o.site).toUpperCase() !== 'ALL' ? [String(o.site).toLowerCase()] : null;
+      const res = await ensureAllMongoTunnels(RUN, { sites: siteFilter });
       await refreshDaemonProbes().catch(() => {});
-      log('auto-test', `dashboard: mongo ssh tunnel localPort=${res.localPort} active=${res.active} started=${res.started}`);
-      return {
-        tunnel: res,
-        message: res.started
-          ? `Đã mở SSH tunnel cổng :${res.localPort} tới DB test thành công.`
-          : `SSH tunnel cổng :${res.localPort} đang sẵn sàng.`,
-      };
+      const summary = (res.tunnels || [])
+        .map((t: any) => `${String(t.id || '').toUpperCase()} :${t.localPort}=${t.active ? (t.started ? 'OPENED' : 'ONLINE') : `ERR(${t.error || 'down'})`}`)
+        .join(', ');
+      log('auto-test', `dashboard: mongo ssh tunnels ${summary || 'none'}`);
+      const activeList = (res.tunnels || []).filter((t: any) => t.active).map((t: any) => `${String(t.id || '').toUpperCase()} 127.0.0.1:${t.localPort}`);
+      const errList = (res.tunnels || []).filter((t: any) => !t.active).map((t: any) => `${String(t.id || '').toUpperCase()}: ${t.error || 'không mở được'}`);
+      if (!res.configured) {
+        return { tunnel: res, message: 'Chưa cấu hình SSH tunnel nào trong state/ hoặc integrations.json.' };
+      }
+      if (!activeList.length && errList.length) {
+        throw new Error(`Chưa mở được SSH tunnel (${errList.join('; ')}).`);
+      }
+      const msg = errList.length
+        ? `Đang mở: ${activeList.join(', ')} · Chưa mở được: ${errList.join('; ')}.`
+        : (res.startedCount > 0
+            ? `Đã mở SSH tunnel (${activeList.join(', ')}). Trong Compass chỉ cần trỏ thẳng host:port local và tắt SSH.`
+            : `SSH tunnel đang sẵn sàng (${activeList.join(', ')}). Trong Compass trỏ thẳng host:port local và tắt SSH.`);
+      return { tunnel: res, message: msg };
     })();
   }
   if (o.action === 'set-pipeline') {
@@ -3266,6 +3278,14 @@ if (cmd === 'run') {
   startDashboard(dashCtx(), dport, cfg.dashboard?.refreshSeconds || 3)
     .on('listening', () => log('watch', `dashboard: http://127.0.0.1:${dport}/`))
     .on('error', () => log('watch', `dashboard port ${dport} busy, not started here`));
+  // Warm configured MongoDB SSH tunnels in background so Compass/tests/MCP can share ports without manual SSH.
+  ensureAllMongoTunnels(RUN)
+    .then((r) => {
+      const summary = (r.tunnels || []).map((t: any) => `${String(t.id || '').toUpperCase()}:${t.localPort}=${t.active ? 'ON' : 'OFF'}`).join(' ');
+      if (summary) log('watch', `mongo ssh tunnels: ${summary}`);
+      return refreshDaemonProbes().catch(() => {});
+    })
+    .catch(() => {});
   log('watch', `started: every ${every / 60e3} min, days ${cfg.watch?.days}, ${cfg.watch?.startHour}:00-${cfg.watch?.endHour}:00 (UTC+${cfg.watch?.utcOffsetHours}) | taskOrchestration=${cfg.watch?.taskOrchestration !== false} | automationSchedule=${cfg.automationSchedule?.enabled === true} | backup every ${backupOpts().intervalHours || 24}h`);
   for (;;) {
     nightlyBackup();
@@ -3476,12 +3496,12 @@ if (cmd === 'run') {
       const acc = readAccount();
       const user = name || acc?.username;
       if (!user) throw new Error('usage: admin create <ten-dang-nhap>');
-      if (sub === 'create' && acc && acc.username.toLowerCase() !== user.toLowerCase()) throw new Error(`da co tai khoan "${acc.username}". Dat lai mat khau: node bot.mjs admin reset`);
+      if (sub === 'create' && acc && acc.username.toLowerCase() !== user.toLowerCase()) throw new Error(`da co tai khoan "${acc.username}". Dat lai mat khau: node dist/bot.js admin reset`);
       const pw = createAccount(user);
       console.log(`Tai khoan quan tri: ${user}\nMat khau (chi hien 1 lan, hay doi tren web muc Cau hinh): ${pw}\nDang nhap: http://127.0.0.1:${cfg.dashboardPort || 3900}/#config`);
     } else if (sub === 'show' || !sub) {
       const acc = readAccount();
-      console.log(acc ? `Tai khoan: ${acc.username} (tao ${acc.createdAt}, doi mat khau ${acc.passwordChangedAt})` : 'Chua co tai khoan. Tao: node bot.mjs admin create <ten>');
+      console.log(acc ? `Tai khoan: ${acc.username} (tao ${acc.createdAt}, doi mat khau ${acc.passwordChangedAt})` : 'Chua co tai khoan. Tao: node dist/bot.js admin create <ten>');
       const reg = loadRegistry();
       console.log(`Du an: ${reg.projects.map((p) => p.id + (p.primary ? '*' : '')).join(', ')} | Bot: ${reg.bots.map((b) => b.id + (b.enabled ? '' : '(tat)')).join(', ')}`);
       for (const e of [...reg.errors, ...reg.warnings]) console.log(`  ! ${e}`);

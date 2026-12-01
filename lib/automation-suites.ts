@@ -1,6 +1,6 @@
 /**
  * Automation Testing Suites runner for PACX QA Workspace:
- * 1. Unit Test Suite: runs workspace `node --test` + PACX backend Jest suites (`--maxWorkers=4 --forceExit --json`).
+ * 1. Unit Test Suite: runs PACX source Jest suites (`backend`, `portal`, `storefront` under `project/source/pi-ecom-system`).
  * 2. API Automation Suite: wraps `pacx-auth-bot api` (`api-core` positive/negative/auth/validation checks).
  * 3. Performance / Load / Stress Suite: zero-dependency bounded HTTP GET runner strictly allowlisted to staging/local URLs.
  * 4. Security Automation Suite: 0-token staging HTTP security header/CORS/cookie + source hygiene checks,
@@ -8,6 +8,7 @@
  */
 import fs from 'node:fs';
 import net from 'node:net';
+import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { queueFirestoreSync } from './firebase-db.js';
@@ -118,7 +119,13 @@ function runProcess(bin: string, args: string[], { cwd, env, timeoutMs = 240000 
     });
     const timer = setTimeout(() => {
       timedOut = true;
-      try { child.kill(); } catch {}
+      if (process.platform === 'win32' && child.pid) {
+        try {
+          spawn('taskkill', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true });
+        } catch {}
+      } else {
+        try { child.kill('SIGKILL'); } catch {}
+      }
     }, timeoutMs);
     child.on('close', (code) => {
       clearTimeout(timer);
@@ -182,29 +189,177 @@ export function partitionJestTestFiles(backendDir: string, scope = '') {
   return { nonDbFiles, dbFiles };
 }
 
-async function runJestBatch(jestBin: string, backendDir: string, tmpJson: string, { files = null, scope = '', runInBand = false, hasUsableDb = false, env = {}, timeoutMs = 240000 }: Record<string, any> = {}) {
+async function runJestBatch(
+  jestBin: string,
+  projectDir: string,
+  tmpJson: string,
+  { files = null, scope = '', runInBand = false, hasUsableDb = false, testTimeoutMs = 0, env = {}, timeoutMs = 240000 }: Record<string, any> = {}
+) {
   fs.mkdirSync(path.dirname(tmpJson), { recursive: true });
   try { fs.unlinkSync(tmpJson); } catch {}
   const args = [jestBin];
   if (Array.isArray(files) && files.length) {
     args.push('--runTestsByPath', ...files);
   } else if (scope) {
-    args.push('--testPathPattern', scope);
+    args.push('--testPathPattern', scope, '--passWithNoTests');
   }
-  args.push(runInBand ? '--runInBand' : '--maxWorkers=4', '--forceExit', hasUsableDb ? '--testTimeout=20000' : '--testTimeout=8000', '--json', `--outputFile=${tmpJson}`);
-  const res = await runProcess(process.execPath, args, { cwd: backendDir, env, timeoutMs });
+  const perTestTimeout = Number(testTimeoutMs) || (hasUsableDb ? 20000 : 12000);
+  args.push(runInBand ? '--runInBand' : '--maxWorkers=4', '--forceExit', `--testTimeout=${perTestTimeout}`, '--json', `--outputFile=${tmpJson}`);
+  const res = await runProcess(process.execPath, args, { cwd: projectDir, env, timeoutMs });
   const report = readJsonSafe(tmpJson, null);
   try { fs.unlinkSync(tmpJson); } catch {}
   return { res, report };
 }
 
+function summarizeJestReports(
+  projectDir: string,
+  reports: any[],
+  lastRes: any,
+  durationTotal: number,
+  extra: Record<string, any> = {}
+) {
+  if (!reports.length) {
+    return {
+      status: 'FAIL',
+      suitesPassed: 0,
+      suitesFailed: 1,
+      suitesSkipped: 0,
+      passed: 0,
+      failed: 1,
+      skipped: 0,
+      failures: [{ file: 'jest', tests: [], message: lastRes.timedOut ? 'Jest timed out' : (lastRes.stderr || `exit ${lastRes.status}`).slice(0, 240) }],
+      durationMs: durationTotal,
+      timedOut: Boolean(lastRes.timedOut),
+      ...extra,
+    };
+  }
+  const merged = {
+    testResults: reports.flatMap((r) => r.testResults || []),
+    numPassedTestSuites: reports.reduce((s, r) => s + Number(r.numPassedTestSuites || 0), 0),
+    numFailedTestSuites: reports.reduce((s, r) => s + Number(r.numFailedTestSuites || 0), 0),
+    numPendingTestSuites: reports.reduce((s, r) => s + Number(r.numPendingTestSuites || 0), 0),
+    numPassedTests: reports.reduce((s, r) => s + Number(r.numPassedTests || 0), 0),
+    numFailedTests: reports.reduce((s, r) => s + Number(r.numFailedTests || 0), 0),
+    numPendingTests: reports.reduce((s, r) => s + Number(r.numPendingTests || 0), 0),
+  };
+  const failures: any[] = [];
+  for (const tr of merged.testResults) {
+    if (tr.status !== 'failed') continue;
+    const failedAsserts = (tr.assertionResults || []).filter((a) => a.status === 'failed').map((a) => a.fullName || a.title);
+    failures.push({
+      file: path.relative(projectDir, tr.name).replace(/\\/g, '/'),
+      tests: failedAsserts.slice(0, 8),
+      message: failedAsserts.length ? '' : String(tr.message || '').split(/\r?\n/).find(Boolean) || 'Suite error',
+    });
+  }
+  const passed = merged.numPassedTests;
+  const failed = merged.numFailedTests + (failures.length && !merged.numFailedTests ? 1 : 0);
+  const skipped = merged.numPendingTests;
+  const status = lastRes.status === 0 && failed === 0 ? (passed === 0 && merged.numPassedTestSuites === 0 ? 'SKIPPED' : 'PASS') : 'FAIL';
+  return {
+    status,
+    suitesPassed: merged.numPassedTestSuites,
+    suitesFailed: merged.numFailedTestSuites,
+    suitesSkipped: merged.numPendingTestSuites,
+    passed,
+    failed,
+    skipped,
+    failures: failures.slice(0, 15),
+    durationMs: durationTotal,
+    timedOut: Boolean(lastRes.timedOut),
+    ...extra,
+  };
+}
+
+async function runJestChunkedWithIsolation(
+  jestBin: string,
+  projectDir: string,
+  runDir: string,
+  label: string,
+  files: string[],
+  {
+    runInBand = false,
+    hasUsableDb = false,
+    testTimeoutMs = 12000,
+    env = {},
+    chunkSize = 25,
+    chunkTimeoutMs = 120000,
+    singleTimeoutMs = 35000,
+  }: Record<string, any> = {}
+) {
+  const reports: any[] = [];
+  let durationTotal = 0;
+  let lastRes: any = { status: 0, timedOut: false, stderr: '' };
+  let batchIdx = 0;
+
+  async function runSubset(subset: string[]): Promise<void> {
+    if (!subset.length) return;
+    batchIdx += 1;
+    const tmpJson = path.join(autoDir(runDir), `jest-${label}-${process.pid}-${batchIdx}.json`);
+    const budget = subset.length === 1 ? singleTimeoutMs : subset.length <= 5 ? Math.min(chunkTimeoutMs, 75000) : chunkTimeoutMs;
+    const b = await runJestBatch(jestBin, projectDir, tmpJson, {
+      files: subset,
+      runInBand,
+      hasUsableDb,
+      testTimeoutMs,
+      env,
+      timeoutMs: budget,
+    });
+    durationTotal += b.res.durationMs;
+    if (b.res.status !== 0 || !lastRes.status) lastRes = b.res;
+    if (!b.res.timedOut && b.report) {
+      reports.push(b.report);
+      return;
+    }
+    if (subset.length === 1) {
+      const absFile = path.join(projectDir, subset[0]);
+      reports.push({
+        numPassedTestSuites: 0,
+        numFailedTestSuites: 1,
+        numPendingTestSuites: 0,
+        numPassedTests: 0,
+        numFailedTests: 1,
+        numPendingTests: 0,
+        testResults: [
+          {
+            name: absFile,
+            status: 'failed',
+            message: b.res.timedOut
+              ? `Suite timed out (>${Math.round(singleTimeoutMs / 1000)}s — vòng lặp vô hạn hoặc open handle)`
+              : (b.res.stderr || `Jest exit ${b.res.status}`).slice(0, 240),
+            assertionResults: [],
+          },
+        ],
+      });
+      return;
+    }
+    const mid = Math.ceil(subset.length / 2);
+    await runSubset(subset.slice(0, mid));
+    await runSubset(subset.slice(mid));
+  }
+
+  for (let i = 0; i < files.length; i += chunkSize) {
+    await runSubset(files.slice(i, i + chunkSize));
+  }
+  return { reports, lastRes, durationTotal };
+}
+
+function addUnitResultTotals(out: Record<string, any>, partResult: Record<string, any>) {
+  out.summary.passed += Number(partResult.passed || 0);
+  out.summary.failed += Number(partResult.failed || 0);
+  out.summary.skipped += Number(partResult.skipped || 0);
+  out.summary.durationMs += Number(partResult.durationMs || 0);
+}
+
 /**
- * Runs Unit Tests:
- * - Backend Jest (`pacxRoot/project/source/pi-ecom-system/backend`: partitions non-DB parallel vs DB sequential)
- * - Workspace (`qaRoot`: `node --test test/*.test.mjs`)
+ * Runs Unit Tests for the PACX source project (`pacxRoot/project/source/pi-ecom-system`):
+ * - `backend` Jest (partitions non-DB parallel vs DB sequential)
+ * - `portal` Jest (Vite + React + Testing Library)
+ * - `storefront` Jest (Next.js Jest + Testing Library)
+ * (`workspace` is supported only when explicitly requested via `--target workspace`.)
  */
 export async function runUnitTestSuite({ qaRoot, pacxRoot, runDir, target = 'all', scope = '' }: Record<string, any> = {}) {
-  const tMode = ['workspace', 'backend', 'all'].includes(target) ? target : 'all';
+  const tMode = ['all', 'backend', 'portal', 'storefront', 'workspace'].includes(target) ? target : 'all';
   const startedAt = new Date().toISOString();
   setSuiteRunningState(runDir, 'unit', { running: true, pid: process.pid, startedAt, target: tMode, scope });
 
@@ -216,11 +371,13 @@ export async function runUnitTestSuite({ qaRoot, pacxRoot, runDir, target = 'all
     overall: 'PASS',
     workspace: null,
     backend: null,
+    portal: null,
+    storefront: null,
     summary: { passed: 0, failed: 0, skipped: 0, total: 0, durationMs: 0 },
   };
 
   try {
-    if (tMode === 'workspace' || tMode === 'all') {
+    if (tMode === 'workspace') {
       const testFiles = fs.readdirSync(path.join(qaRoot, 'test'))
         .filter((f) => f.endsWith('.test.ts') || f.endsWith('.test.mjs'))
         .filter((f) => !out.scope || f.toLowerCase().includes(out.scope.toLowerCase()))
@@ -248,17 +405,16 @@ export async function runUnitTestSuite({ qaRoot, pacxRoot, runDir, target = 'all
           failures: parsed.failures,
           durationMs: res.durationMs,
         };
-        out.summary.passed += passed;
-        out.summary.failed += failed;
-        out.summary.skipped += skipped;
-        out.summary.durationMs += res.durationMs;
+        addUnitResultTotals(out, out.workspace);
       } else {
         out.workspace = { status: 'SKIPPED', files: 0, passed: 0, failed: 0, skipped: 0, failures: [], durationMs: 0 };
       }
     }
 
-    if ((tMode === 'backend' || tMode === 'all') && pacxRoot) {
-      const backendDir = path.join(pacxRoot, 'project', 'source', 'pi-ecom-system', 'backend');
+    const sourceRoot = pacxRoot ? path.join(pacxRoot, 'project', 'source', 'pi-ecom-system') : '';
+    const backendDir = sourceRoot ? path.join(sourceRoot, 'backend') : '';
+
+    if ((tMode === 'backend' || tMode === 'all') && backendDir) {
       const jestBin = path.join(backendDir, 'node_modules', 'jest', 'bin', 'jest.js');
       if (fs.existsSync(jestBin)) {
         const mongoCfg = inspectBackendMongoTestConfig(pacxRoot);
@@ -281,86 +437,121 @@ export async function runUnitTestSuite({ qaRoot, pacxRoot, runDir, target = 'all
         const reports: any[] = [];
         let durationTotal = 0;
         let lastRes: any = { status: 0, timedOut: false, stderr: '' };
-        if (hasUsableDb && !out.scope) {
-          const { nonDbFiles, dbFiles } = partitionJestTestFiles(backendDir);
+        const hasSrcDir = fs.existsSync(path.join(backendDir, 'src'));
+        if (hasSrcDir) {
+          const { nonDbFiles, dbFiles } = partitionJestTestFiles(backendDir, out.scope);
           if (nonDbFiles.length) {
-            const tmp1 = path.join(autoDir(runDir), `jest-nondb-${process.pid}.json`);
-            const b1 = await runJestBatch(jestBin, backendDir, tmp1, { files: nonDbFiles, runInBand: false, hasUsableDb: false, env: jestEnv, timeoutMs: 360000 });
-            durationTotal += b1.res.durationMs;
-            lastRes = b1.res;
-            if (b1.report) reports.push(b1.report);
+            const b1 = await runJestChunkedWithIsolation(jestBin, backendDir, runDir, 'backend-nondb', nonDbFiles, {
+              runInBand: false,
+              hasUsableDb: false,
+              testTimeoutMs: 8000,
+              env: jestEnv,
+              chunkSize: 30,
+              chunkTimeoutMs: 120000,
+              singleTimeoutMs: 35000,
+            });
+            durationTotal += b1.durationTotal;
+            lastRes = b1.lastRes;
+            reports.push(...b1.reports);
           }
-          if (dbFiles.length) {
-            const tmp2 = path.join(autoDir(runDir), `jest-db-${process.pid}.json`);
-            const b2 = await runJestBatch(jestBin, backendDir, tmp2, { files: dbFiles, runInBand: true, hasUsableDb: true, env: jestEnv, timeoutMs: 600000 });
-            durationTotal += b2.res.durationMs;
-            if (b2.res.status !== 0 || !lastRes.status) lastRes = b2.res;
-            if (b2.report) reports.push(b2.report);
+          if (hasUsableDb && dbFiles.length) {
+            const b2 = await runJestChunkedWithIsolation(jestBin, backendDir, runDir, 'backend-db', dbFiles, {
+              runInBand: true,
+              hasUsableDb: true,
+              testTimeoutMs: 20000,
+              env: jestEnv,
+              chunkSize: 15,
+              chunkTimeoutMs: 180000,
+              singleTimeoutMs: 45000,
+            });
+            durationTotal += b2.durationTotal;
+            if (b2.lastRes.status !== 0 || !lastRes.status) lastRes = b2.lastRes;
+            reports.push(...b2.reports);
+          } else if (!hasUsableDb && dbFiles.length && !nonDbFiles.length) {
+            const tmpJson = path.join(autoDir(runDir), `jest-backend-${process.pid}.json`);
+            const b = await runJestBatch(jestBin, backendDir, tmpJson, { scope: out.scope, runInBand: false, hasUsableDb: false, testTimeoutMs: 8000, env: jestEnv, timeoutMs: 120000 });
+            durationTotal += b.res.durationMs;
+            lastRes = b.res;
+            if (b.report) reports.push(b.report);
+          }
+          if (!nonDbFiles.length && !dbFiles.length) {
+            out.backend = { status: 'SKIPPED', suitesPassed: 0, suitesFailed: 0, suitesSkipped: 0, passed: 0, failed: 0, skipped: 0, failures: [], durationMs: 0 };
+          } else {
+            out.backend = summarizeJestReports(backendDir, reports, lastRes, durationTotal, dbSkippedReason ? { dbSkippedReason } : {});
           }
         } else {
-          const tmpJson = path.join(autoDir(runDir), `jest-unit-${process.pid}.json`);
-          const b = await runJestBatch(jestBin, backendDir, tmpJson, { scope: out.scope, runInBand: hasUsableDb, hasUsableDb, env: jestEnv, timeoutMs: hasUsableDb ? 600000 : 240000 });
+          const tmpJson = path.join(autoDir(runDir), `jest-backend-${process.pid}.json`);
+          const b = await runJestBatch(jestBin, backendDir, tmpJson, { scope: out.scope, runInBand: hasUsableDb, hasUsableDb, testTimeoutMs: hasUsableDb ? 20000 : 8000, env: jestEnv, timeoutMs: 120000 });
           durationTotal += b.res.durationMs;
           lastRes = b.res;
           if (b.report) reports.push(b.report);
+          out.backend = summarizeJestReports(backendDir, reports, lastRes, durationTotal, dbSkippedReason ? { dbSkippedReason } : {});
         }
-
-        if (reports.length) {
-          const merged = {
-            testResults: reports.flatMap((r) => r.testResults || []),
-            numPassedTestSuites: reports.reduce((s, r) => s + Number(r.numPassedTestSuites || 0), 0),
-            numFailedTestSuites: reports.reduce((s, r) => s + Number(r.numFailedTestSuites || 0), 0),
-            numPendingTestSuites: reports.reduce((s, r) => s + Number(r.numPendingTestSuites || 0), 0),
-            numPassedTests: reports.reduce((s, r) => s + Number(r.numPassedTests || 0), 0),
-            numFailedTests: reports.reduce((s, r) => s + Number(r.numFailedTests || 0), 0),
-            numPendingTests: reports.reduce((s, r) => s + Number(r.numPendingTests || 0), 0),
-          };
-          const failures: any[] = [];
-          for (const tr of merged.testResults) {
-            if (tr.status !== 'failed') continue;
-            const failedAsserts = (tr.assertionResults || []).filter((a) => a.status === 'failed').map((a) => a.fullName || a.title);
-            failures.push({
-              file: path.relative(backendDir, tr.name).replace(/\\/g, '/'),
-              tests: failedAsserts.slice(0, 8),
-              message: failedAsserts.length ? '' : String(tr.message || '').split(/\r?\n/).find(Boolean) || 'Suite error',
-            });
-          }
-          const passed = merged.numPassedTests;
-          const failed = merged.numFailedTests + (failures.length && !merged.numFailedTests ? 1 : 0);
-          const skipped = merged.numPendingTests;
-          out.backend = {
-            status: lastRes.status === 0 && failed === 0 ? 'PASS' : 'FAIL',
-            suitesPassed: merged.numPassedTestSuites,
-            suitesFailed: merged.numFailedTestSuites,
-            suitesSkipped: merged.numPendingTestSuites,
-            passed,
-            failed,
-            skipped,
-            failures: failures.slice(0, 15),
-            durationMs: durationTotal,
-            timedOut: lastRes.timedOut,
-            ...(dbSkippedReason ? { dbSkippedReason } : {}),
-          };
-          out.summary.passed += passed;
-          out.summary.failed += failed;
-          out.summary.skipped += skipped;
-          out.summary.durationMs += durationTotal;
-        } else {
-          out.backend = {
-            status: 'FAIL',
-            passed: 0,
-            failed: 1,
-            skipped: 0,
-            failures: [{ file: 'jest', tests: [], message: lastRes.timedOut ? 'Jest timed out' : (lastRes.stderr || `exit ${lastRes.status}`).slice(0, 240) }],
-            durationMs: durationTotal,
-            timedOut: lastRes.timedOut,
-          };
-          out.summary.failed += 1;
-          out.summary.durationMs += durationTotal;
-        }
+        addUnitResultTotals(out, out.backend);
       } else {
         out.backend = { status: 'SKIPPED', passed: 0, failed: 0, skipped: 0, failures: [{ file: 'jest', tests: [], message: `Missing ${jestBin}` }], durationMs: 0 };
       }
+    }
+
+    const frontendTargets: Array<{ key: 'portal' | 'storefront'; extraEnv: () => Record<string, string> }> = [
+      {
+        key: 'portal',
+        extraEnv: () => {
+          const env: Record<string, string> = { NODE_ENV: 'test' };
+          const portalTsJest = path.join(sourceRoot, 'portal', 'node_modules', 'ts-jest');
+          const backendNodeModules = path.join(backendDir, 'node_modules');
+          if (!fs.existsSync(portalTsJest) && fs.existsSync(path.join(backendNodeModules, 'ts-jest'))) {
+            env.NODE_PATH = [process.env.NODE_PATH, backendNodeModules].filter(Boolean).join(path.delimiter);
+          }
+          return env;
+        },
+      },
+      {
+        key: 'storefront',
+        extraEnv: () => ({
+          NODE_ENV: 'test',
+          NEXT_PUBLIC_API_ENDPOINT: process.env.NEXT_PUBLIC_API_ENDPOINT || 'https://www.sg.net/api/v1',
+        }),
+      },
+    ];
+
+    for (const ft of frontendTargets) {
+      if ((tMode !== ft.key && tMode !== 'all') || !sourceRoot) continue;
+      const projDir = path.join(sourceRoot, ft.key);
+      const jestBin = path.join(projDir, 'node_modules', 'jest', 'bin', 'jest.js');
+      if (!fs.existsSync(jestBin)) {
+        out[ft.key] = { status: 'SKIPPED', passed: 0, failed: 0, skipped: 0, failures: [{ file: 'jest', tests: [], message: `Missing ${jestBin}` }], durationMs: 0 };
+        continue;
+      }
+      const hasSrcDir = fs.existsSync(path.join(projDir, 'src'));
+      if (hasSrcDir) {
+        const { nonDbFiles, dbFiles } = partitionJestTestFiles(projDir, out.scope);
+        const allFiles = [...nonDbFiles, ...dbFiles];
+        if (!allFiles.length) {
+          out[ft.key] = { status: 'SKIPPED', suitesPassed: 0, suitesFailed: 0, suitesSkipped: 0, passed: 0, failed: 0, skipped: 0, failures: [], durationMs: 0 };
+          continue;
+        }
+        const runRes = await runJestChunkedWithIsolation(jestBin, projDir, runDir, ft.key, allFiles, {
+          runInBand: false,
+          testTimeoutMs: 12000,
+          env: ft.extraEnv(),
+          chunkSize: 25,
+          chunkTimeoutMs: 120000,
+          singleTimeoutMs: 35000,
+        });
+        out[ft.key] = summarizeJestReports(projDir, runRes.reports, runRes.lastRes, runRes.durationTotal);
+      } else {
+        const tmpJson = path.join(autoDir(runDir), `jest-${ft.key}-${process.pid}.json`);
+        const batch = await runJestBatch(jestBin, projDir, tmpJson, {
+          scope: out.scope,
+          runInBand: false,
+          testTimeoutMs: 12000,
+          env: ft.extraEnv(),
+          timeoutMs: 120000,
+        });
+        out[ft.key] = summarizeJestReports(projDir, batch.report ? [batch.report] : [], batch.res, batch.res.durationMs);
+      }
+      addUnitResultTotals(out, out[ft.key]);
     }
 
     out.summary.total = out.summary.passed + out.summary.failed + out.summary.skipped;
@@ -922,12 +1113,15 @@ export function buildAutomationRollup(sum: Record<string, any> = {}, now = Date.
   const u = sum.unit;
   if (u) {
     const probs: string[] = [];
-    if (u.workspace?.failed) probs.push(`Workspace: ${u.workspace.failed} test lỗi${u.workspace.failures?.length ? ` (${u.workspace.failures.slice(0, 3).join('; ')})` : ''}`);
-    if (u.backend?.status === 'FAIL') {
-      probs.push(u.backend.timedOut ? 'Backend Jest quá thời gian (thường do DB test/tunnel không kết nối)' : `Backend Jest: ${u.backend.failed} test lỗi`);
-      for (const f of (u.backend.failures || []).slice(0, 3)) probs.push(`${f.file}: ${(f.tests || []).join(', ') || f.message}`);
+    for (const [k, label] of [['backend', 'Backend Jest'], ['portal', 'Portal Jest'], ['storefront', 'Storefront Jest']] as const) {
+      const sub = u[k];
+      if (!sub) continue;
+      if (sub.status === 'FAIL') {
+        probs.push(sub.timedOut ? `${label} quá thời gian` : `${label}: ${sub.failed} test lỗi`);
+        for (const f of (sub.failures || []).slice(0, 3)) probs.push(`${k}/${f.file}: ${(f.tests || []).join(', ') || f.message}`);
+      }
+      if (sub.dbSkippedReason) probs.push(sub.dbSkippedReason);
     }
-    if (u.backend?.dbSkippedReason) probs.push(u.backend.dbSkippedReason);
     const v = u.overall === 'PASS' ? (u.backend?.dbSkippedReason ? 'WARN' : 'PASS') : u.overall === 'FAIL' ? 'FAIL' : 'NONE';
     add('unit', 'Unit Test', v, `${u.summary?.passed || 0} pass, ${u.summary?.failed || 0} fail, ${u.summary?.skipped || 0} skip`, probs, u.endedAt);
   } else add('unit', 'Unit Test', 'NONE', 'Chưa chạy', [], null);
@@ -1145,35 +1339,149 @@ export function tcpPortReachable(port, host = '127.0.0.1', timeoutMs = 450) {
   });
 }
 
-export function readMongoTunnelConfig(runDir) {
-  if (!runDir) return null;
-  const f = path.join(runDir, 'state', 'mongo-tunnel.json');
-  const raw = readJsonSafe(f, null);
-  if (!raw || !raw.sshHost || !raw.sshUser || !raw.identityFile) return null;
+export interface MongoTunnelProfile {
+  id: string;
+  label: string;
+  localHost: string;
+  localPort: number;
+  remoteHost: string;
+  remotePort: number;
+  mongoPort: number;
+  useProxyJump: boolean;
+  sshHost: string;
+  sshPort: number;
+  sshUser: string;
+  targetUser: string;
+  identityFile: string;
+}
+
+const DEFAULT_INTEGRATIONS_FILE = path.join(os.homedir(), '.gemini', 'config', 'mcp', 'integrations.json');
+
+function normalizeTunnelProfile(raw: any, fallbackId = 'sg'): MongoTunnelProfile | null {
+  if (!raw) return null;
+  const s = raw.ssh || raw;
+  const id = String(raw.id || s.id || fallbackId).trim().toLowerCase();
+  const identityFile = String(s.identityFile || s.keyFile || '').trim();
+  const sshHost = String(s.sshHost || s.jumpHost || '').trim();
+  const sshUser = String(s.sshUser || s.jumpUser || '').trim();
+  if (!id || !sshHost || !sshUser || !identityFile) return null;
+  const useProxyJump = Boolean(s.useProxyJump);
   return {
-    localHost: String(raw.localHost || '127.0.0.1'),
-    localPort: Number(raw.localPort || 27018),
-    remoteHost: String(raw.remoteHost || '10.2.12.2'),
-    remotePort: Number(raw.remotePort || 27017),
-    sshHost: String(raw.sshHost),
-    sshPort: Number(raw.sshPort || 22),
-    sshUser: String(raw.sshUser),
-    identityFile: String(raw.identityFile),
+    id,
+    label: String(raw.label || raw.favorite || id.toUpperCase()),
+    localHost: String(s.localHost || '127.0.0.1'),
+    localPort: Number(s.localPort || 27018),
+    remoteHost: String(s.remoteHost || s.targetHost || '10.2.12.2'),
+    remotePort: Number(s.remotePort || s.targetPort || (useProxyJump ? 2222 : 27017)),
+    mongoPort: Number(s.mongoPort || 27017),
+    useProxyJump,
+    sshHost,
+    sshPort: Number(s.sshPort || s.jumpPort || 22),
+    sshUser,
+    targetUser: String(s.targetUser || ''),
+    identityFile: identityFile.replace(/\\/g, '/'),
   };
 }
 
-/** Ensures the SSH local port-forward described in `state/mongo-tunnel.json` is listening before DB tests run. */
-export async function ensureMongoTestTunnel(runDir, { pacxRoot = null } = {}) {
-  const cfg = readMongoTunnelConfig(runDir);
-  if (!cfg) return { configured: false, active: false, started: false };
-  if (pacxRoot) {
-    const info = inspectBackendMongoTestConfig(pacxRoot);
-    if (!info || info.status !== 'usable' || !info.maskedUrl.includes(`:${cfg.localPort}/`)) {
-      return { configured: true, active: await tcpPortReachable(cfg.localPort, cfg.localHost), started: false, skipped: true };
+/** Reads all non-secret MongoDB SSH tunnel profiles (`state/mongo-tunnel.json`, `state/mongo-tunnels.json`, and `ssh` blocks from `integrations.json`). */
+export function readMongoTunnelProfiles(
+  runDir?: string | null,
+  { integrationsFile = DEFAULT_INTEGRATIONS_FILE }: { integrationsFile?: string | null } = {},
+): MongoTunnelProfile[] {
+  if (!runDir && !integrationsFile) return [];
+  const byId = new Map<string, MongoTunnelProfile>();
+  const usedPorts = new Set<number>();
+  const add = (p: MongoTunnelProfile | null) => {
+    if (!p || byId.has(p.id) || usedPorts.has(p.localPort)) return;
+    byId.set(p.id, p);
+    usedPorts.add(p.localPort);
+  };
+
+  if (runDir) {
+    add(normalizeTunnelProfile(readJsonSafe(path.join(runDir, 'state', 'mongo-tunnel.json'), null), 'sg'));
+    const extraRaw = readJsonSafe(path.join(runDir, 'state', 'mongo-tunnels.json'), null);
+    const extraList = Array.isArray(extraRaw) ? extraRaw : (Array.isArray(extraRaw?.tunnels) ? extraRaw.tunnels : []);
+    for (const item of extraList) add(normalizeTunnelProfile(item, item?.id || 'custom'));
+  }
+
+  if (integrationsFile && fs.existsSync(integrationsFile)) {
+    const integ = readJsonSafe(integrationsFile, null);
+    const dbs = Array.isArray(integ?.databases) ? integ.databases : [];
+    for (const db of dbs) {
+      if (!db?.ssh?.enabled) continue;
+      // Only read non-secret id / favorite / ssh fields; never copy DB usernames or passwords.
+      add(normalizeTunnelProfile({ id: db.id, favorite: db.favorite, ssh: db.ssh }, String(db.id || 'sg')));
     }
   }
+  return Array.from(byId.values());
+}
+
+export function readMongoTunnelConfig(runDir?: string | null, site = 'sg') {
+  if (!runDir) return null;
+  const profiles = readMongoTunnelProfiles(runDir);
+  const want = String(site || 'sg').toLowerCase();
+  return profiles.find((p) => p.id === want) || profiles[0] || null;
+}
+
+function readRawMongoTestUrl(pacxRoot: string): string {
+  if (!pacxRoot) return '';
+  let rawUrl = String(process.env.MONGODB_TEST_URL || '').trim();
+  const envFile = path.join(pacxRoot, 'project', 'source', 'pi-ecom-system', 'backend', '.env');
+  if (!rawUrl && fs.existsSync(envFile)) {
+    try {
+      const txt = fs.readFileSync(envFile, 'utf8');
+      const m = /^\s*MONGODB_TEST_URL\s*=\s*(.+)$/m.exec(txt);
+      if (m) rawUrl = m[1].trim().replace(/^(['"])(.*)\1$/, '$2').trim();
+    } catch { /* unreadable env */ }
+  }
+  return rawUrl;
+}
+
+function extractMongoUrlPort(rawUrl: string): number | null {
+  if (!rawUrl) return null;
+  try {
+    const u = new URL(rawUrl.replace(/^mongodb\+srv:/i, 'mongodb:'));
+    if (u.port) return Number(u.port);
+  } catch { /* multi-host URI fallback below */ }
+  const m = /^mongodb(?:\+srv)?:\/\/(?:[^@/?#]*@)?[^:/?#]+:(\d+)/i.exec(rawUrl);
+  return m ? Number(m[1]) : null;
+}
+
+function buildSshTunnelArgs(cfg: MongoTunnelProfile): string[] {
+  const keyFile = cfg.identityFile.replace(/\\/g, '/');
+  const keyArg = /\s/.test(keyFile) ? `"${keyFile}"` : keyFile;
+  const base = [
+    '-i', keyFile,
+    '-o', 'BatchMode=yes',
+    '-o', 'StrictHostKeyChecking=accept-new',
+    '-o', 'ExitOnForwardFailure=yes',
+    '-o', 'ConnectTimeout=7',
+    '-o', 'ServerAliveInterval=30',
+    '-o', 'ServerAliveCountMax=3',
+    '-N',
+  ];
+  if (cfg.useProxyJump) {
+    const proxyCmd = `ssh -i ${keyArg} -o BatchMode=yes -o StrictHostKeyChecking=accept-new -W %h:%p -p ${cfg.sshPort} ${cfg.sshUser}@${cfg.sshHost}`;
+    const targetDest = cfg.targetUser ? `${cfg.targetUser}@${cfg.remoteHost}` : cfg.remoteHost;
+    return [
+      ...base,
+      '-o', `ProxyCommand=${proxyCmd}`,
+      '-L', `${cfg.localHost}:${cfg.localPort}:127.0.0.1:${cfg.mongoPort || 27017}`,
+      '-p', String(cfg.remotePort || 2222),
+      targetDest,
+    ];
+  }
+  return [
+    ...base,
+    '-L', `${cfg.localHost}:${cfg.localPort}:${cfg.remoteHost}:${cfg.remotePort}`,
+    '-p', String(cfg.sshPort),
+    `${cfg.sshUser}@${cfg.sshHost}`,
+  ];
+}
+
+async function openSshTunnelProfile(cfg: MongoTunnelProfile) {
   if (await tcpPortReachable(cfg.localPort, cfg.localHost)) {
-    return { configured: true, active: true, started: false, localPort: cfg.localPort };
+    return { id: cfg.id, label: cfg.label, configured: true, active: true, started: false, localHost: cfg.localHost, localPort: cfg.localPort };
   }
   if (!fs.existsSync(cfg.identityFile)) {
     throw new Error(`Không thấy SSH key file: ${cfg.identityFile}`);
@@ -1181,27 +1489,104 @@ export async function ensureMongoTestTunnel(runDir, { pacxRoot = null } = {}) {
   const sshBin = process.platform === 'win32'
     ? path.join(process.env.WINDIR || 'C:\\Windows', 'System32', 'OpenSSH', 'ssh.exe')
     : 'ssh';
-  const args = [
-    '-i', cfg.identityFile,
-    '-o', 'BatchMode=yes',
-    '-o', 'StrictHostKeyChecking=accept-new',
-    '-o', 'ExitOnForwardFailure=yes',
-    '-o', 'ServerAliveInterval=30',
-    '-N',
-    '-L', `${cfg.localHost}:${cfg.localPort}:${cfg.remoteHost}:${cfg.remotePort}`,
-    '-p', String(cfg.sshPort),
-    `${cfg.sshUser}@${cfg.sshHost}`,
-  ];
+  const args = buildSshTunnelArgs(cfg);
   const child = spawn(fs.existsSync(sshBin) ? sshBin : 'ssh', args, { detached: true, stdio: 'ignore', windowsHide: true });
+  let exitedEarly = false;
+  let exitCode: number | null = null;
+  child.once('exit', (code) => { exitedEarly = true; exitCode = code; });
   child.unref();
-  const deadline = Date.now() + 7000;
+  const deadline = Date.now() + 9000;
   while (Date.now() < deadline) {
     await new Promise((r) => setTimeout(r, 300));
     if (await tcpPortReachable(cfg.localPort, cfg.localHost, 400)) {
-      return { configured: true, active: true, started: true, pid: child.pid, localPort: cfg.localPort };
+      return { id: cfg.id, label: cfg.label, configured: true, active: true, started: true, pid: child.pid, localHost: cfg.localHost, localPort: cfg.localPort };
+    }
+    if (exitedEarly) break;
+  }
+  throw new Error(`Không mở được SSH tunnel ${cfg.label} (${cfg.localHost}:${cfg.localPort})${exitCode != null ? ` [exit ${exitCode}]` : ''} — kiểm tra VPN.`);
+}
+
+/** Ensures the SSH local port-forward for `site` (default `'sg'`) is listening. */
+export async function ensureMongoTestTunnel(
+  runDir: string,
+  { pacxRoot = null, site = 'sg', force = false, integrationsFile = DEFAULT_INTEGRATIONS_FILE }: Record<string, any> = {},
+) {
+  const profiles = readMongoTunnelProfiles(runDir, { integrationsFile });
+  const want = String(site || 'sg').toLowerCase();
+  const cfg = profiles.find((p) => p.id === want) || profiles[0] || null;
+  if (!cfg) return { configured: false, active: false, started: false };
+  if (!force && pacxRoot) {
+    const rawUrl = readRawMongoTestUrl(pacxRoot);
+    const targetPort = extractMongoUrlPort(rawUrl);
+    if (!rawUrl || targetPort !== cfg.localPort) {
+      return { id: cfg.id, label: cfg.label, configured: true, active: await tcpPortReachable(cfg.localPort, cfg.localHost), started: false, skipped: true, localPort: cfg.localPort };
     }
   }
-  throw new Error(`Không mở được SSH tunnel ${cfg.localHost}:${cfg.localPort} tới ${cfg.sshHost}:${cfg.sshPort}`);
+  return openSshTunnelProfile(cfg);
+}
+
+/** Opens and verifies SSH tunnels for all (or requested) MongoDB sites concurrently so Compass/tests/MCP can share ports cleanly. */
+export async function ensureAllMongoTunnels(
+  runDir: string,
+  { sites = null, integrationsFile = DEFAULT_INTEGRATIONS_FILE }: { sites?: string[] | null; integrationsFile?: string | null } = {},
+) {
+  const profiles = readMongoTunnelProfiles(runDir, { integrationsFile });
+  const wantedSet = Array.isArray(sites) && sites.length
+    ? new Set(sites.map((s) => String(s).trim().toLowerCase()).filter(Boolean))
+    : null;
+  const targets = wantedSet ? profiles.filter((p) => wantedSet.has(p.id)) : profiles;
+  if (!targets.length) {
+    return { ok: false, configured: false, startedCount: 0, activeCount: 0, tunnels: [] as any[] };
+  }
+  const tunnels = await Promise.all(targets.map(async (cfg) => {
+    try {
+      return await openSshTunnelProfile(cfg);
+    } catch (e: any) {
+      return {
+        id: cfg.id,
+        label: cfg.label,
+        configured: true,
+        active: false,
+        started: false,
+        localHost: cfg.localHost,
+        localPort: cfg.localPort,
+        error: String(e?.message || e),
+      };
+    }
+  }));
+  const activeCount = tunnels.filter((t) => t.active).length;
+  const startedCount = tunnels.filter((t) => t.started).length;
+  return {
+    ok: activeCount === targets.length,
+    configured: true,
+    startedCount,
+    activeCount,
+    tunnels,
+  };
+}
+
+function summarizeTunnelFields(profiles: MongoTunnelProfile[], tunnelProbe: any) {
+  const probeList = Array.isArray(tunnelProbe?.tunnels) ? tunnelProbe.tunnels : [];
+  const primary = profiles[0] || null;
+  const primaryProbe = probeList.find((x: any) => primary && (x.id === primary.id || Number(x.localPort) === primary.localPort)) || tunnelProbe;
+  const tunnels = profiles.map((p) => {
+    const matched = probeList.find((x: any) => x.id === p.id || Number(x.localPort) === p.localPort);
+    return {
+      id: p.id,
+      label: p.label,
+      localHost: p.localHost,
+      localPort: p.localPort,
+      useProxyJump: p.useProxyJump,
+      configured: true,
+      active: matched ? Boolean(matched.active) : Boolean(primary && p.id === primary.id && primaryProbe?.active),
+    };
+  });
+  const tunnel = primary ? {
+    configured: true,
+    active: Boolean(primaryProbe?.active),
+    localPort: primary.localPort,
+  } : (tunnelProbe ? { configured: Boolean(tunnelProbe.configured), active: Boolean(tunnelProbe.active), localPort: tunnelProbe.localPort } : null);
+  return { tunnel, tunnels };
 }
 
 /**
@@ -1210,23 +1595,17 @@ export async function ensureMongoTestTunnel(runDir, { pacxRoot = null } = {}) {
  */
 export function inspectBackendMongoTestConfig(pacxRoot: string, { tunnelProbe = null, runDir = null }: Record<string, any> = {}) {
   if (!pacxRoot) return null;
-  const envFile = path.join(pacxRoot, 'project', 'source', 'pi-ecom-system', 'backend', '.env');
-  let rawUrl = String(process.env.MONGODB_TEST_URL || '').trim();
-  if (!rawUrl && fs.existsSync(envFile)) {
-    try {
-      const txt = fs.readFileSync(envFile, 'utf8');
-      const m = /^\s*MONGODB_TEST_URL\s*=\s*(.+)$/m.exec(txt);
-      if (m) {
-        rawUrl = m[1].trim().replace(/^(['"])(.*)\1$/, '$2').trim();
-      }
-    } catch { /* unreadable env */ }
-  }
+  const profiles = runDir ? readMongoTunnelProfiles(runDir) : [];
+  const { tunnel, tunnels } = summarizeTunnelFields(profiles, tunnelProbe);
+  const rawUrl = readRawMongoTestUrl(pacxRoot);
   if (!rawUrl) {
     return {
       status: 'absent',
       database: '',
       maskedUrl: '',
       source: '',
+      tunnel,
+      tunnels,
       envFile: 'project/source/pi-ecom-system/backend/.env',
       reason: 'Chưa khai báo MONGODB_TEST_URL (25 suite DB trong backend Jest tự skip an toàn, không chạm DB Production).',
     };
@@ -1234,23 +1613,17 @@ export function inspectBackendMongoTestConfig(pacxRoot: string, { tunnelProbe = 
   const parsed = MONGO_URL_RE.exec(rawUrl);
   const redaction = (proto, dbName) => `${proto || 'mongodb'}://<hidden>${dbName ? `/${dbName}` : ''}`;
   if (!parsed) {
-    return { status: 'refused', database: '', maskedUrl: '<hidden>', source: 'configured', reason: 'MONGODB_TEST_URL không phải chuỗi kết nối MongoDB hợp lệ.' };
+    return { status: 'refused', database: '', maskedUrl: '<hidden>', source: 'configured', tunnel, tunnels, reason: 'MONGODB_TEST_URL không phải chuỗi kết nối MongoDB hợp lệ.' };
   }
   const database = decodeURIComponent(parsed[2] ?? '').trim();
   const maskedUrl = redaction(parsed[1].toLowerCase(), database);
   if (!database) {
-    return { status: 'refused', database: '', maskedUrl, source: 'configured', reason: 'MONGODB_TEST_URL chưa chỉ định tên database (phải kết thúc bằng -test hoặc _test).' };
+    return { status: 'refused', database: '', maskedUrl, source: 'configured', tunnel, tunnels, reason: 'MONGODB_TEST_URL chưa chỉ định tên database (phải kết thúc bằng -test hoặc _test).' };
   }
   if (!TEST_DB_SUFFIX_RE.test(database)) {
-    return { status: 'refused', database, maskedUrl, source: 'configured', reason: `Tên database "${database}" phải kết thúc bằng "-test" hoặc "_test" để không xóa nhầm dữ liệu.` };
+    return { status: 'refused', database, maskedUrl, source: 'configured', tunnel, tunnels, reason: `Tên database "${database}" phải kết thúc bằng "-test" hoặc "_test" để không xóa nhầm dữ liệu.` };
   }
-  const tunnelCfg = runDir ? readMongoTunnelConfig(runDir) : null;
-  const tunnel = tunnelCfg ? {
-    configured: true,
-    active: Boolean(tunnelProbe?.active),
-    localPort: tunnelCfg.localPort,
-  } : (tunnelProbe ? { configured: Boolean(tunnelProbe.configured), active: Boolean(tunnelProbe.active), localPort: tunnelProbe.localPort } : null);
-  return { status: 'usable', database, maskedUrl, source: 'configured', tunnel, reason: `Sẵn sàng chạy đủ DB unit tests trên database "${database}".` };
+  return { status: 'usable', database, maskedUrl, source: 'configured', tunnel, tunnels, reason: `Sẵn sàng chạy đủ DB unit tests trên database "${database}".` };
 }
 
 export const DEFAULT_AUTOMATION_SCHEDULE = {
