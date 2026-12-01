@@ -17,5 +17,11 @@ test('Discord cleanup card appears only once (in sec-cleanup, not sec-trello) an
   assert.ok(appJs.includes("setHTML('sec-cleanup', summaryKpis + renderDiscordCleanupCard(T)"));
   assert.ok(appJs.includes('btnToggleDiscordAuto'));
   assert.ok(appJs.includes('/api/trello/discord/auto'));
+  assert.ok(appJs.includes('btnEditDiscordById'));
+  assert.ok(appJs.includes('data-edit-discord'));
+  assert.ok(appJs.includes('discordEditInput'));
+  assert.ok(appJs.includes('btnSaveDiscordEdit'));
+  assert.ok(appJs.includes('/api/trello/discord/messages/'));
   assert.ok(css.includes('.dc-list') && css.includes('.dc-item') && css.includes('.dc-preview'));
+  assert.ok(css.includes('.dc-actions') && css.includes('.dc-edit-box'));
 });

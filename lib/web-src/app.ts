@@ -86,6 +86,7 @@
     card: svg('<rect x="2" y="5" width="20" height="14" rx="2"/><path d="M2 10h20"/>'),
     broom: svg('<path d="M19 3 9 13M7 14l3 3-4 4-4-1-1-4z"/>'),
     search: svg('<circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/>'),
+    edit: svg('<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/>'),
   };
   var cache = {};
   /** Replace innerHTML only when it changed; keeps typed input values and focus across refreshes. */
@@ -1359,6 +1360,11 @@
   }
 
   var discordManualIdVal = '';
+  var discordEditState = { id: '', content: '', loading: false, saving: false };
+  function isDiscordInputFocused() {
+    var ae = document.activeElement;
+    return Boolean(ae && (ae.id === 'discordMsgIdInput' || ae.id === 'discordEditInput'));
+  }
   function renderDiscordCleanupCard(T) {
     var rep = T && T.report;
     var dMsgs = (rep && rep.discordMessages) || [];
@@ -1377,34 +1383,54 @@
       (dMsgs.length ? '<button type="button" class="btn sm danger" id="btnClearDiscordToday"' + (dCanAct ? '' : ' disabled') + '>' + IC.trash + ' Xóa hết (' + dMsgs.length + ')</button>' : '');
     var manualRow = '<div class="dc-toolbar">' +
       '<input type="text" id="discordMsgIdInput" value="' + esc(discordManualIdVal) + '" placeholder="Dán Message ID gửi sai (vd: 1575096557156442113)" aria-label="Message ID Discord">' +
+      '<button type="button" class="btn sm" id="btnEditDiscordById"' + (dCanAct ? '' : ' disabled') + '>' + IC.edit + ' Sửa theo ID</button>' +
       '<button type="button" class="btn sm danger" id="btnDeleteDiscordById"' + (dCanAct ? '' : ' disabled') + '>' + IC.trash + ' Xóa theo ID</button>' +
       '<span class="dc-hint">Giữ log theo ngày VN · không tự xóa tin thật</span>' +
       '</div>';
+    var editLen = discordEditState.content.length;
+    var editBoxHtml = discordEditState.id
+      ? '<div id="discordEditBox" class="dc-edit-box">' +
+          '<div class="dc-edit-head">' +
+            '<span>Đang sửa tin nhắn Discord <span class="chip">#' + esc(discordEditState.id) + '</span></span>' +
+            '<span id="discordEditCount" class="dc-count' + (editLen > 2000 ? ' is-over' : '') + '">' + editLen + '/2000</span>' +
+          '</div>' +
+          '<textarea id="discordEditInput" placeholder="Nội dung tin nhắn Discord (tối đa 2000 ký tự)..."' + (discordEditState.loading || discordEditState.saving ? ' disabled' : '') + '>' + esc(discordEditState.loading ? 'Đang tải nội dung từ Discord...' : discordEditState.content) + '</textarea>' +
+          '<div class="dc-edit-foot">' +
+            '<button type="button" class="btn sm ghost" id="btnCancelDiscordEdit"' + (discordEditState.saving ? ' disabled' : '') + '>Hủy</button>' +
+            '<button type="button" class="btn sm primary" id="btnSaveDiscordEdit"' + (!dCanAct || discordEditState.loading || discordEditState.saving ? ' disabled' : '') + '>' + (discordEditState.saving ? 'Đang lưu...' : 'Lưu lên Discord') + '</button>' +
+          '</div>' +
+        '</div>'
+      : '';
     var listHtml = dMsgs.length
       ? '<div class="dc-list">' + dMsgs.map(function (m) {
         var preview = String(m.preview || '').trim();
         var statusTag = m.status ? pill(m.status, m.isRetest ? m.status + ' · retest' : m.status) : '';
+        var editedTag = m.editedAt ? '<span class="chip">đã sửa</span>' : '';
         return '<div class="dc-item">' +
           '<div class="dc-top">' +
             '<div class="dc-meta">' +
               '<span class="dc-time">' + esc(fmt(m.sentAt, { second: '2-digit' })) + '</span>' +
               '<span class="dc-title">' + esc(m.cardName || m.cardId || '-') + '</span>' +
               statusTag +
+              editedTag +
               '<span class="chip">#' + esc(m.id) + copyBtn(m.id) + '</span>' +
               '<span class="chip">' + esc(m.senderRole || 'bot') + '</span>' +
             '</div>' +
-            '<button type="button" class="btn sm ghost danger" data-del-discord="' + esc(m.id) + '"' + (dCanAct ? '' : ' disabled') + '>' + IC.trash + ' Xóa</button>' +
+            '<div class="dc-actions">' +
+              '<button type="button" class="btn sm ghost" data-edit-discord="' + esc(m.id) + '"' + (dCanAct ? '' : ' disabled') + '>' + IC.edit + ' Sửa</button>' +
+              '<button type="button" class="btn sm ghost danger" data-del-discord="' + esc(m.id) + '"' + (dCanAct ? '' : ' disabled') + '>' + IC.trash + ' Xóa</button>' +
+            '</div>' +
           '</div>' +
           (preview ? '<div class="dc-preview" title="' + esc(preview) + '">' + esc(preview) + '</div>' : '') +
         '</div>';
       }).join('') + '</div>'
-      : '<div class="dc-empty">Chưa có tin nhắn Discord nào trong ngày hôm nay. Bấm <b>Đồng bộ</b> để tải từ kênh hoặc dán Message ID ở trên để xóa.</div>';
-    return card('Dọn dẹp tin nhắn Discord bot gửi hôm nay (' + esc(dDay) + ')', manualRow + listHtml, { actions: dAct, sub: dMsgs.length + ' tin hôm nay · kiểm soát & xóa nhanh nếu gửi sai' });
+      : '<div class="dc-empty">Chưa có tin nhắn Discord nào trong ngày hôm nay. Bấm <b>Đồng bộ</b> để tải từ kênh hoặc dán Message ID ở trên để sửa/xóa.</div>';
+    return card('Dọn dẹp tin nhắn Discord bot gửi hôm nay (' + esc(dDay) + ')', manualRow + editBoxHtml + listHtml, { actions: dAct, sub: dMsgs.length + ' tin hôm nay · kiểm soát, sửa & xóa nhanh nếu gửi sai' });
   }
 
   var cleanupTaskSel = {};
   function renderCleanup() {
-    if (document.activeElement && document.activeElement.id === 'discordMsgIdInput') return;
+    if (isDiscordInputFocused()) return;
     var tasks = S && S.tasks || [];
     var R = S && S.reports || {};
     var specs = R.taskSpecs || [];
@@ -1545,7 +1571,7 @@
   var LISTS = ['Done Development', 'Internal QA', 'Staging UAT', 'In Progress'];
   var listKey = function (name) { var n = String(name || '').toLowerCase(); if (/done/.test(n)) return 0; if (/internal/.test(n)) return 1; if (/uat|staging/.test(n)) return 2; if (/progress/.test(n)) return 3; return -1; };
   function renderTrello() {
-    if (document.activeElement && document.activeElement.id === 'discordMsgIdInput') return;
+    if (isDiscordInputFocused()) return;
     var T = H && H.trello, R = S.reports || {};
     var rep = T ? T.report : null;
     var h = '';
@@ -1935,6 +1961,73 @@
         .catch(function (err) { toggleDisc.disabled = false; toast('Lỗi kết nối: ' + err.message, true); });
       return;
     }
+    var editDisc = t.closest('[data-edit-discord]');
+    if (editDisc || t.closest('#btnEditDiscordById')) {
+      var edId = editDisc ? editDisc.getAttribute('data-edit-discord') : (($('discordMsgIdInput') && $('discordMsgIdInput').value) || discordManualIdVal || '').trim();
+      if (!/^\d{10,30}$/.test(String(edId || ''))) { toast('Message ID Discord không hợp lệ (cần dãy số ID tin nhắn).', true); return; }
+      discordEditState = { id: String(edId), content: '', loading: true, saving: false };
+      renderCleanup();
+      fetch('/api/trello/discord/messages/' + encodeURIComponent(edId))
+        .then(function (r) { return r.json(); })
+        .then(function (o) {
+          if (!o.ok) {
+            discordEditState = { id: '', content: '', loading: false, saving: false };
+            toast('Không tải được tin Discord: ' + (o.error || 'lỗi'), true);
+            renderCleanup();
+            return;
+          }
+          discordEditState = { id: String(edId), content: String(o.content || ''), loading: false, saving: false };
+          renderCleanup();
+          var ta = $('discordEditInput');
+          if (ta) ta.focus();
+        })
+        .catch(function (err) {
+          discordEditState = { id: '', content: '', loading: false, saving: false };
+          toast('Lỗi kết nối: ' + err.message, true);
+          renderCleanup();
+        });
+      return;
+    }
+    if (t.closest('#btnCancelDiscordEdit')) {
+      discordEditState = { id: '', content: '', loading: false, saving: false };
+      renderCleanup();
+      return;
+    }
+    if (t.closest('#btnSaveDiscordEdit')) {
+      if (!discordEditState.id || discordEditState.saving) return;
+      var taEl = $('discordEditInput');
+      var nextContent = String((taEl && taEl.value) || discordEditState.content || '').trim();
+      if (!nextContent) { toast('Nội dung tin nhắn không được để trống.', true); return; }
+      if (nextContent.length > 2000) { toast('Nội dung vượt quá 2000 ký tự của Discord (' + nextContent.length + '/2000).', true); return; }
+      discordEditState.content = nextContent;
+      discordEditState.saving = true;
+      renderCleanup();
+      fetch('/api/trello/discord/messages/' + encodeURIComponent(discordEditState.id), {
+        method: 'PATCH',
+        headers: { 'content-type': 'application/json', 'x-pacx-dash': '1' },
+        body: JSON.stringify({ content: nextContent })
+      })
+        .then(function (r) { return r.json(); })
+        .then(function (o) {
+          if (!o.ok) {
+            discordEditState.saving = false;
+            toast('Không sửa được tin Discord: ' + (o.error || 'lỗi'), true);
+            renderCleanup();
+            return;
+          }
+          var savedId = discordEditState.id;
+          discordEditState = { id: '', content: '', loading: false, saving: false };
+          toast('Đã cập nhật tin nhắn Discord #' + savedId);
+          renderCleanup();
+          loadHub();
+        })
+        .catch(function (err) {
+          discordEditState.saving = false;
+          toast('Lỗi kết nối: ' + err.message, true);
+          renderCleanup();
+        });
+      return;
+    }
     var delDisc = t.closest('[data-del-discord]');
     if (delDisc || t.closest('#btnDeleteDiscordById')) {
       var dmId = delDisc ? delDisc.getAttribute('data-del-discord') : (($('discordMsgIdInput') && $('discordMsgIdInput').value) || discordManualIdVal || '').trim();
@@ -2056,6 +2149,15 @@
     if (t.id === 'authSearch') { authFilter.q = t.value; clearTimeout((renderAuth as any)._t); (renderAuth as any)._t = setTimeout(function () { renderAuth(); refreshTotp(true); }, 250); }
     if (t.id === 'docFilterSearch') { docFilter.q = t.value; applyDocFilter(); }
     if (t.id === 'discordMsgIdInput') { discordManualIdVal = t.value; }
+    if (t.id === 'discordEditInput') {
+      discordEditState.content = t.value;
+      var cntEl = $('discordEditCount');
+      if (cntEl) {
+        var len = t.value.length;
+        cntEl.textContent = len + '/2000';
+        cntEl.classList.toggle('is-over', len > 2000);
+      }
+    }
   });
   function fallbackCopy(text) {
     var ta = document.createElement('textarea'); ta.value = text; ta.setAttribute('readonly', ''); ta.style.position = 'fixed'; ta.style.opacity = '0';
