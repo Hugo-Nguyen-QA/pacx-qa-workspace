@@ -110,7 +110,8 @@ test('generateAndSaveWeeklyReport produces exact template from Discord-only task
     assert.match(out.bodyText, /\[PACX\] Update API from D365/);
     assert.match(out.bodyText, /\[PACX\] \[PacXinvoice\] Integrate XInvoice into PacX:/);
     assert.match(out.bodyText, /identified 2 failed test cases\./);
-    assert.match(out.bodyText, /Hugo Nguyen/);
+    assert.match(out.bodyText, /Best regards,/);
+    assert.doesNotMatch(out.bodyText, /Head Quarter:/);
 
     assert.equal(out.savedPaths.length, 4);
     for (const p of out.savedPaths) {

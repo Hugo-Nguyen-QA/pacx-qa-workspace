@@ -834,18 +834,7 @@ export function collectWeeklyTasks({
     }
 
     if (bucket === 'in_progress') {
-      if (sheetCheck && !sheetCheck.error && sheetCheck.totalCases > 0) {
-        const parts: string[] = [`${sheetCheck.passCount}/${sheetCheck.totalCases} Pass`];
-        if (sheetCheck.failCount > 0) parts.push(`${sheetCheck.failCount} Fail`);
-        if (sheetCheck.blockedCount > 0) parts.push(`${sheetCheck.blockedCount} Blocked`);
-        if (sheetCheck.pendingCount > 0) parts.push(`${sheetCheck.pendingCount} not executed`);
-        notes.push(`Sheet check: ${parts.join(', ')}.`);
-        if (sheetCheck.failCount > 0 || sheetCheck.blockedCount > 0) {
-          notes.push('Waiting for bug fixes before proceeding with retesting.');
-        } else if (sheetCheck.pendingCount > 0) {
-          notes.push('Continuing execution of remaining test cases.');
-        }
-      } else if (failCount > 0) {
+      if (failCount > 0) {
         notes.push(`Completed test execution and identified ${failCount} failed test case${failCount > 1 ? 's' : ''}.`);
         notes.push('Waiting for bug fixes before proceeding with retesting.');
       } else {
@@ -954,17 +943,6 @@ export function formatWeeklyReportEmail(
   lines.push('- Continue retesting updated functionalities after fixes and enhancements.');
   lines.push('');
   lines.push('Best regards,');
-  lines.push('--');
-  lines.push('HeySheep');
-  lines.push(cfg.senderName);
-  lines.push(cfg.senderTitle);
-  lines.push(`Tel: ${cfg.senderTel}`);
-  lines.push(`Email: ${cfg.senderEmail}`);
-  lines.push('-----------');
-  lines.push('Head Quarter: 230 Hougang Avenue 1, Singapore (530230)');
-  lines.push('R&D Center: Floor 7, 112 Nguyen Huu Tho, Hoa Cuong, Da Nang');
-  lines.push('Website: www.heysheep.sg');
-  lines.push('-----------');
 
   const bodyText = lines.join('\n');
   const fullEmailText = `Subject: ${subject}\nTo: ${to}\n\n${bodyText}`;

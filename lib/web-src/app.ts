@@ -1466,7 +1466,6 @@
         refreshBtn +
         '<button class="btn" data-weekly-act="copy-subject">Copy Tiêu đề</button>' +
         '<button class="btn primary" data-weekly-act="copy">Copy Email</button>' +
-        '<a class="btn" href="https://mail.heysheep.sg/webmail/mail/" target="_blank" rel="noopener">Mở Webmail</a>' +
       '</div>' +
     '</div>';
 
