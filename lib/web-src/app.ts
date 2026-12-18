@@ -1442,7 +1442,8 @@
 
   function weeklyReportHtml() {
     var stale = !weeklyReportState.fetchedAt || (Date.now() - weeklyReportState.fetchedAt > 5 * 60000);
-    if ((!weeklyReportState.data || stale) && !weeklyReportState.loading && !weeklyReportState.err) {
+    var serverNewer = Boolean(S && S.weeklyReportAt && weeklyReportState.data && weeklyReportState.data.generatedAt !== S.weeklyReportAt);
+    if ((!weeklyReportState.data || stale || serverNewer) && !weeklyReportState.loading && !weeklyReportState.err) {
       loadWeeklyReport(false);
     }
     var wr = weeklyReportState.data;
@@ -1516,7 +1517,7 @@
   }
 
   function renderWeeklyReport() {
-    setHTML('sec-weekly-report', '<div class="banner"><div class="grow small muted">Tổng hợp báo cáo tuần từ tin nhắn Discord (Hugo &amp; bot), trình bày theo mẫu Email chuẩn để xem trước, chỉnh sửa nhanh và copy gửi ngay.</div></div>' + weeklyReportHtml());
+    setHTML('sec-weekly-report', '<div class="banner"><div class="grow small muted">Tự động đồng bộ mỗi khi Bot hoặc Hugo Nguyen gửi tin nhắn mới trên Discord (quét nền 45 giây/lần) và đối chiếu trực tiếp tab Google Sheet của từng task.</div></div>' + weeklyReportHtml());
   }
 
   function renderReport() {

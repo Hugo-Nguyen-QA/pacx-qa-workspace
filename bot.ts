@@ -3217,32 +3217,49 @@ function runScheduledAutomationTick() {
   }
 }
 
-async function runWeeklyReportTick() {
-  if (process.env.PACX_BOT_HOME) return;
-  const liveCfg = readJson(path.join(HERE, 'config', 'bot.json'), cfg);
-  const wCfg = loadWeeklyReportConfig(liveCfg);
-  const currentPath = path.join(DIRS.state, 'weekly-reports', 'current.json');
-  const prev = readJson(currentPath, null);
-  const check = shouldAutoUpdateWeeklyReport(wCfg, prev, Date.now());
-  if (!check.due) return;
+let weeklyTickBusy = false;
+async function runWeeklyReportTick(opts: { liveSyncOnNewMsg?: boolean } = {}) {
+  if (process.env.PACX_BOT_HOME || weeklyTickBusy) return;
+  weeklyTickBusy = true;
+  try {
+    const liveCfg = readJson(path.join(HERE, 'config', 'bot.json'), cfg);
+    const wCfg = loadWeeklyReportConfig(liveCfg);
+    if (!wCfg.enabled) return;
+    const currentPath = path.join(DIRS.state, 'weekly-reports', 'current.json');
+    const prev = readJson(currentPath, null);
+    const check = shouldAutoUpdateWeeklyReport(wCfg, prev, Date.now());
+    const trelloRoot = process.env.TRELLO_BOT_ROOT || 'S:\\work-space\\trello-claude-bot';
 
-  const trelloRoot = process.env.TRELLO_BOT_ROOT || 'S:\\work-space\\trello-claude-bot';
-  try { await syncDiscordChannelForWeek({ runDir: RUN, trelloRoot, offsetHours: wCfg.utcOffsetHours }); } catch {}
-  try { await verifyWeeklyTaskSheets({ runDir: RUN, trelloRoot, offsetHours: wCfg.utcOffsetHours }); } catch {}
-  const notifiedAt = check.isFridayFinalTick ? now() : undefined;
-  const report = generateAndSaveWeeklyReport({
-    pacxRoot: PACX,
-    runDir: RUN,
-    trelloRoot,
-    botCfg: liveCfg,
-    fridayNotifiedAt: notifiedAt ?? null,
-  });
-  log('weekly-report', `updated ${report.subject}: Done=${report.doneTasks.length}, InProgress=${report.inProgressTasks.length}${check.isFridayFinalTick ? ' [FRIDAY FINAL]' : ''}`);
-  if (check.isFridayFinalTick && wCfg.notifyWindowsOnFriday) {
-    notifyWindows(
-      `Weekly QA Report (${report.week.label})`,
-      `Đã chốt báo cáo Thứ 6: ${report.doneTasks.length} Done, ${report.inProgressTasks.length} In Progress. Mở Dashboard mục Báo cáo để copy gửi mail.`,
+    let importedCount = 0;
+    try {
+      const syncRes = await syncDiscordChannelForWeek({ runDir: RUN, trelloRoot, offsetHours: wCfg.utcOffsetHours });
+      importedCount = syncRes?.importedCount || 0;
+    } catch {}
+
+    if (opts.liveSyncOnNewMsg && importedCount === 0 && !check.due) return;
+    if (!opts.liveSyncOnNewMsg && !check.due && importedCount === 0) return;
+
+    try { await verifyWeeklyTaskSheets({ runDir: RUN, trelloRoot, offsetHours: wCfg.utcOffsetHours }); } catch {}
+    const notifiedAt = check.isFridayFinalTick ? now() : undefined;
+    const report = generateAndSaveWeeklyReport({
+      pacxRoot: PACX,
+      runDir: RUN,
+      trelloRoot,
+      botCfg: liveCfg,
+      fridayNotifiedAt: notifiedAt ?? null,
+    });
+    log(
+      'weekly-report',
+      `updated ${report.subject}: Done=${report.doneTasks.length}, InProgress=${report.inProgressTasks.length}${importedCount > 0 ? ` (+${importedCount} Discord)` : ''}${check.isFridayFinalTick ? ' [FRIDAY FINAL]' : ''}`,
     );
+    if (check.isFridayFinalTick && wCfg.notifyWindowsOnFriday) {
+      notifyWindows(
+        `Weekly QA Report (${report.week.label})`,
+        `Đã chốt báo cáo Thứ 6: ${report.doneTasks.length} Done, ${report.inProgressTasks.length} In Progress. Mở Dashboard mục Báo cáo tuần để copy gửi mail.`,
+      );
+    }
+  } finally {
+    weeklyTickBusy = false;
   }
 }
 
@@ -3340,7 +3357,12 @@ if (cmd === 'run') {
       return refreshDaemonProbes().catch(() => {});
     })
     .catch(() => {});
-  log('watch', `started: every ${every / 60e3} min, days ${cfg.watch?.days}, ${cfg.watch?.startHour}:00-${cfg.watch?.endHour}:00 (UTC+${cfg.watch?.utcOffsetHours}) | taskOrchestration=${cfg.watch?.taskOrchestration !== false} | automationSchedule=${cfg.automationSchedule?.enabled === true} | backup every ${backupOpts().intervalHours || 24}h`);
+  log('watch', `started: every ${every / 60e3} min, days ${cfg.watch?.days}, ${cfg.watch?.startHour}:00-${cfg.watch?.endHour}:00 (UTC+${cfg.watch?.utcOffsetHours}) | taskOrchestration=${cfg.watch?.taskOrchestration !== false} | automationSchedule=${cfg.automationSchedule?.enabled === true} | backup every ${backupOpts().intervalHours || 24}h | weeklyDiscordSync=45s`);
+  // Fast live listener for new Discord messages from Bot or Hugo Nguyen (every 45s)
+  const weeklyTimer = setInterval(() => {
+    runWeeklyReportTick({ liveSyncOnNewMsg: true }).catch(() => {});
+  }, 45_000);
+  weeklyTimer.unref?.();
   for (;;) {
     nightlyBackup();
     if (cfg.watch?.taskOrchestration === true) {

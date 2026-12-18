@@ -32,6 +32,7 @@ export interface SheetCheckSummary {
   sheetUrl: string;
   sheetId: string;
   gid: string;
+  trelloId?: string;
   totalCases: number;
   passCount: number;
   failCount: number;
@@ -573,6 +574,17 @@ export function parseSheetCsvSummary(
   let noCol = 0;
   let resultCol = -1;
   let descCol = -1;
+  let trelloId = '';
+
+  for (let i = 0; i < Math.min(rows.length, 10); i++) {
+    const tCol = rows[i].findIndex((c) => /^trello\s*id$/i.test(c.trim()));
+    if (tCol >= 0 && rows[i + 1]) {
+      const rawId = String(rows[i + 1][tCol] || '').trim();
+      const m = rawId.match(/#?(\d{1,6})/);
+      if (m) trelloId = m[1];
+      break;
+    }
+  }
 
   for (let i = 0; i < Math.min(rows.length, 30); i++) {
     const r = rows[i].map((c) => c.trim().toLowerCase());
@@ -635,6 +647,7 @@ export function parseSheetCsvSummary(
 
   return {
     ...meta,
+    ...(trelloId ? { trelloId } : {}),
     totalCases,
     passCount,
     failCount,
@@ -780,6 +793,7 @@ export function collectWeeklyTasks({
 
   // Keep the latest Discord message per task (keyed by normalized title, falling back to taskId)
   const latestByTask = new Map<string, DiscordTaskSignal>();
+  const latestIdByTask = new Map<string, string>();
   const latestSheetByTask = new Map<string, { sheetUrl: string; sheetId: string; sheetGid: string }>();
   for (const ds of discordSignals) {
     const norm = normalizeTitleKey(ds.displayTitle);
@@ -788,6 +802,9 @@ export function collectWeeklyTasks({
     const prev = latestByTask.get(key);
     if (!prev || ds.sentAtMs > prev.sentAtMs) {
       latestByTask.set(key, ds);
+    }
+    if (ds.taskId && !latestIdByTask.has(key)) {
+      latestIdByTask.set(key, ds.taskId);
     }
     if (ds.sheetId) {
       const prevS = latestSheetByTask.get(key);
@@ -842,8 +859,9 @@ export function collectWeeklyTasks({
       }
     }
 
+    const resolvedTaskId = ds.taskId || sheetCheck?.trelloId || latestIdByTask.get(taskKey) || '';
     const item: WeeklyTaskItem = {
-      taskId: ds.taskId,
+      taskId: resolvedTaskId,
       title: ds.rawTitle,
       displayTitle: ds.displayTitle,
       sites: '',
@@ -902,11 +920,13 @@ export function formatWeeklyReportEmail(
   lines.push('');
   lines.push(`Project: ${cfg.project}`);
   lines.push('');
+  const withTaskId = (t: WeeklyTaskItem) => (t.taskId ? `${t.displayTitle} (#${t.taskId})` : t.displayTitle);
+
   lines.push('Done');
   if (doneTasks.length) {
     lines.push('- Created, updated, and executed test cases for:');
     for (const t of doneTasks) {
-      lines.push(`  - ${t.displayTitle}`);
+      lines.push(`  - ${withTaskId(t)}`);
     }
   }
   lines.push('- Conducted regression testing and retesting for updated functionalities and completed fixes to ensure system stability.');
@@ -918,7 +938,7 @@ export function formatWeeklyReportEmail(
   if (inProgressTasks.length) {
     lines.push('- Continue testing and retesting the:');
     for (const t of inProgressTasks) {
-      lines.push(`  - ${t.displayTitle}:`);
+      lines.push(`  - ${withTaskId(t)}:`);
       for (const n of t.notes) {
         lines.push(`    - ${n}`);
       }
@@ -932,9 +952,9 @@ export function formatWeeklyReportEmail(
   lines.push('Next Week');
   for (const t of inProgressTasks) {
     if (t.failCount > 0) {
-      lines.push(`- Continue retesting ${t.displayTitle} after the reported issues are fixed.`);
+      lines.push(`- Continue retesting ${withTaskId(t)} after the reported issues are fixed.`);
     } else {
-      lines.push(`- Continue testing and verifying ${t.displayTitle}.`);
+      lines.push(`- Continue testing and verifying ${withTaskId(t)}.`);
     }
   }
   lines.push('- Continue updating project documentation and reviewing workflow changes.');

@@ -713,6 +713,7 @@ export function buildState({ HERE: botRoot, RUN: runDir, cfg, listTasks, readPac
     stageDefs: STAGES.map((x) => ({ key: x.key, name: x.name, role: x.role })),
     canAct: typeof act === 'function',
     tasks: taskRows,
+    weeklyReportAt: readJsonSafe(path.join(RUN, 'state', 'weekly-reports', 'current.json'), null)?.generatedAt || null,
     totalCost: +taskRows.reduce((s, t) => s + t.cost, 0).toFixed(2),
     logTail,
     // Dynamic 3D AI Office & Real-Time Telemetry Payloads
@@ -905,6 +906,7 @@ export function startDashboard(ctx: Record<string, any>, port: number, refreshSe
 
   const watchTargets: Array<[string, string]> = [
     [path.join(runDir, 'state'), 'state'],
+    [path.join(runDir, 'state', 'weekly-reports'), 'state/weekly-reports'],
     [path.join(runDir, 'state', 'slots'), 'state/slots'],
     [path.join(runDir, 'gates'), 'gates'],
     [path.join(runDir, 'logs'), 'logs'],

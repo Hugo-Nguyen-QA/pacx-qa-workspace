@@ -234,7 +234,7 @@ test('verifyWeeklyTaskSheets reads task Sheet CSV and flags tasks with Fail/Pend
       'utf8',
     );
 
-    const csvPass = 'No.,Test Description,Result Test,Status\n1,Case 1,Pass,Closed\n2,Case 2,Pass,Closed\n';
+    const csvPass = 'Project,,,Trello ID\n[PACX] Task A,,,#329\nNo.,Test Description,Result Test,Status\n1,Case 1,Pass,Closed\n2,Case 2,Pass,Closed\n';
     const csvIncomplete = 'No.,Test Description,Result Test,Status\n1,Case 1,Pass,Closed\n2,Case 2,Fail,Open\n3,Case 3,,Open\n';
 
     const mockFetch: any = async (url: string) => ({
@@ -256,10 +256,14 @@ test('verifyWeeklyTaskSheets reads task Sheet CSV and flags tasks with Fail/Pend
 
     const data = collectWeeklyTasks({ pacxRoot, runDir, trelloRoot, nowMs: friMs });
     assert.deepEqual(data.doneTasks.map((t) => t.displayTitle), ['[PACX] Task A']);
+    assert.equal(data.doneTasks[0].taskId, '329');
     assert.equal(data.doneTasks[0].sheetCheck?.allPassed, true);
     assert.deepEqual(data.inProgressTasks.map((t) => t.displayTitle), ['[PACX] Task B']);
     assert.equal(data.inProgressTasks[0].failCount, 1);
     assert.equal(data.inProgressTasks[0].pendingCount, 1);
+
+    const report = generateAndSaveWeeklyReport({ pacxRoot, runDir, trelloRoot, nowMs: friMs });
+    assert.match(report.bodyText, /\[PACX\] Task A \(#329\)/);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
