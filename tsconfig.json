@@ -4,6 +4,8 @@
     "module": "NodeNext",
     "moduleResolution": "NodeNext",
     "lib": ["ES2023"],
+    "types": ["node"],
+    "typeRoots": ["./node_modules/@types"],
     "rootDir": ".",
     "outDir": "./dist",
     "strict": true,

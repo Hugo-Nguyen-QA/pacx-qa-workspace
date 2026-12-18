@@ -130,5 +130,30 @@
       "security"
     ],
     "_note": "Chạy định kỳ các bộ kiểm thử 0-token (unit, api, security, tùy chọn perf nhẹ) trong ngày & giờ làm việc."
+  },
+  "weeklyReport": {
+    "enabled": true,
+    "days": [
+      1,
+      2,
+      3,
+      4,
+      5
+    ],
+    "startHour": 8,
+    "endHour": 18,
+    "fridayHour": 16,
+    "utcOffsetHours": 7,
+    "updateIntervalMinutes": 30,
+    "notifyWindowsOnFriday": true,
+    "project": "PACX",
+    "recipientName": "Quynh Phan",
+    "recipientEmail": "quynh.phan@heysheep.sg",
+    "salutationName": "Elliot Phan",
+    "senderName": "Hugo Nguyen",
+    "senderTitle": "Quality Assurance Engineer",
+    "senderTel": "(+84) 857000163",
+    "senderEmail": "hung.nguyen@heysheep.sg",
+    "_note": "Tự động đọc task Done / In Progress từ T2–T6, cập nhật liên tục và chốt báo cáo Thứ 6 hằng tuần."
   }
 }

@@ -307,7 +307,7 @@
   }, 5000);
 
   /* ---------- routing ---------- */
-  var SECTIONS = ['overview', 'review', 'doc-plan', 'office', 'tasks', 'automation', 'report', 'smoke', 'auth', 'trello', 'events', 'bots', 'cleanup', 'config'];
+  var SECTIONS = ['overview', 'review', 'doc-plan', 'office', 'tasks', 'automation', 'report', 'weekly-report', 'smoke', 'auth', 'trello', 'events', 'bots', 'cleanup', 'config'];
   function route() {
     var h = (location.hash || '').replace('#', '');
     var sec = SECTIONS.indexOf(h) >= 0 ? h : 'overview';
@@ -370,7 +370,8 @@
     var hs = health();
     badge('auth', hs[1].cls === 'is-fail' ? 'off' : '', 'is-bad');
     badge('trello', hs[2].cls === 'is-fail' ? 'off' : '', 'is-bad');
-    setHTML('navHealth', hs.map(function (h) { return '<a class="hrow" href="#' + h.sec + '" title="' + esc(h.name + ' ' + h.port + ': ' + h.text) + '"><i class="dot ' + h.cls + '"></i>' + esc(h.name) + '<span>' + esc(h.cls === 'is-pass' ? 'OK' : 'off') + '</span></a>'; }).join(''));
+    var botIcon = '<svg class="hbot" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="8" width="14" height="11" rx="2"/><path d="M12 4v4M9 13h.01M15 13h.01M2 13v3M22 13v3"/></svg>';
+    setHTML('navHealth', hs.map(function (h) { return '<a class="hrow ' + h.cls + '" href="#' + h.sec + '" title="' + esc(h.name + ' ' + h.port + ': ' + h.text) + '"><span class="hicon ' + h.cls + '">' + botIcon + '<i class="dot ' + h.cls + '"></i></span><span class="hname">' + esc(h.name) + '</span><span class="hstat">' + esc(h.cls === 'is-pass' ? 'OK' : 'off') + '</span></a>'; }).join(''));
     var sel = $('selAiProfile');
     if (sel && S.aiConfig) {
       var opts = (S.aiConfig.profiles || []).map(function (p) { return '<option value="' + esc(p) + '">' + esc(p) + '</option>'; }).join('');
@@ -414,7 +415,7 @@
     if (!S) return;
     var prim = S.projects && (S.projects.projects || []).find(function (p) { return p.primary; });
     if (prim && prim.sites && prim.sites.length) SITES = prim.sites.slice();
-    var fn = { overview: renderOverview, review: renderReview, 'doc-plan': renderDocPlan, tasks: renderTasks, automation: renderAutomation, report: renderReport, smoke: renderSmoke, auth: renderAuth, trello: renderTrello, events: renderEvents, bots: renderBots, cleanup: renderCleanup, office: renderOfficeNote, config: function () { /* config.js owns this section */ } }[current];
+    var fn = { overview: renderOverview, review: renderReview, 'doc-plan': renderDocPlan, tasks: renderTasks, automation: renderAutomation, report: renderReport, 'weekly-report': renderWeeklyReport, smoke: renderSmoke, auth: renderAuth, trello: renderTrello, events: renderEvents, bots: renderBots, cleanup: renderCleanup, office: renderOfficeNote, config: function () { /* config.js owns this section */ } }[current];
     if (fn) { try { fn(); } catch (e) { console.error(e); setHTML('sec-' + current, '<div class="banner is-bad">' + IC.alert + 'Lỗi vẽ mục này: ' + esc(e.message) + '</div>'); } }
   }
 
@@ -1279,6 +1280,244 @@
     if (secEl && document.activeElement && secEl.contains(document.activeElement) && /^(INPUT|SELECT)$/.test(document.activeElement.tagName)) return;
     var R = S.reports || {};
     setHTML('sec-automation', '<div class="banner"><div class="grow small muted">Nơi bấm chạy test: script theo task, quét lỗi toàn dự án, Unit, API, Chịu tải, Security và lịch tự chạy. Kết quả xem ở mục <a href="#report">Báo cáo</a>.</div></div>' + automationSuitesHtml(R));
+  }
+
+  var weeklyReportState: any = { loading: false, data: null, err: '', fetchedAt: 0, editMode: false, customBody: '', sideTab: 'tasks' };
+
+  function loadWeeklyReport(refresh?) {
+    if (weeklyReportState.loading) return;
+    weeklyReportState.loading = true;
+    var url = refresh ? '/api/weekly-report/refresh' : '/api/weekly-report';
+    var opts: any = refresh
+      ? { method: 'POST', headers: { 'content-type': 'application/json', 'x-pacx-dash': '1' }, body: '{}' }
+      : { cache: 'no-store' };
+    fetch(url, opts)
+      .then(function (r) { return r.json(); })
+      .then(function (d) {
+        weeklyReportState.loading = false;
+        weeklyReportState.fetchedAt = Date.now();
+        if (d && d.ok && d.report) {
+          weeklyReportState.data = d.report;
+          weeklyReportState.customBody = '';
+          weeklyReportState.err = '';
+          if (refresh) toast('Đã cập nhật Weekly QA Report (' + esc(d.report.week && d.report.week.label || '') + ')');
+        } else {
+          weeklyReportState.err = (d && d.error) || 'Không tải được Weekly QA Report';
+          if (refresh) toast(weeklyReportState.err, true);
+        }
+        renderWeeklyReport();
+      })
+      .catch(function (e) {
+        weeklyReportState.loading = false;
+        weeklyReportState.err = String((e && e.message) || e || 'Lỗi kết nối');
+        if (refresh) toast(weeklyReportState.err, true);
+        renderWeeklyReport();
+      });
+  }
+
+  function weeklyReportTasksHtml(list, isDone) {
+    if (!list || !list.length) {
+      return '<div class="empty">' + (isDone ? 'Chưa có task Done từ Discord trong tuần này.' : 'Không có task In Progress từ Discord.') + '</div>';
+    }
+    return '<div class="wr-task-group">' + list.map(function (t) {
+      var badge = isDone
+        ? pill('PASS', 'DONE')
+        : (t.failCount > 0 ? pill('FAIL', t.failCount + ' failed') : pill('RUNNING', 'IN PROGRESS'));
+      var cls = isDone ? 'is-done' : (t.failCount > 0 ? 'is-warn' : '');
+      var sub = (t.notes && t.notes.length)
+        ? '<ul class="wr-task-notes">' + t.notes.map(function (n) { return '<li>' + esc(n) + '</li>'; }).join('') + '</ul>'
+        : '';
+      var srcs = (t.sources && t.sources.length)
+        ? t.sources.map(function (s) { return '<span class="chip">' + esc(s) + '</span>'; }).join('')
+        : '';
+      var sc = t.sheetCheck;
+      var sheetChip = '';
+      if (sc && !sc.error && sc.totalCases > 0) {
+        if (sc.allPassed) {
+          sheetChip = '<span class="chip is-ok">Sheet: Đủ ' + esc(sc.passCount) + '/' + esc(sc.totalCases) + ' Pass</span>';
+        } else {
+          var pParts = [sc.passCount + 'P'];
+          if (sc.failCount > 0) pParts.push(sc.failCount + 'F');
+          if (sc.blockedCount > 0) pParts.push(sc.blockedCount + 'B');
+          if (sc.pendingCount > 0) pParts.push(sc.pendingCount + ' chưa chạy');
+          sheetChip = '<span class="chip">' + esc('Sheet: ' + pParts.join(' · ') + ' / ' + sc.totalCases) + '</span>';
+        }
+      } else if (sc && sc.error) {
+        sheetChip = '<span class="chip is-unverified" title="' + esc(sc.error) + '">Sheet: chưa đọc được</span>';
+      }
+      var sheetLink = t.sheetUrl
+        ? '<a class="chip" href="' + esc(t.sheetUrl) + '" target="_blank" rel="noopener">Mở Sheet ↗</a>'
+        : '';
+      return '<div class="wr-task-item ' + cls + '">' +
+        '<div class="wr-task-top">' +
+          '<span class="wr-task-title">' + esc(t.displayTitle || t.title || '') + '</span>' +
+          '<span style="flex-shrink:0">' + badge + '</span>' +
+        '</div>' +
+        '<div class="wr-task-meta"><span>Cập nhật: ' + esc(t.updatedDate || '-') + '</span>' + srcs + sheetChip + sheetLink + '</div>' +
+        sub +
+      '</div>';
+    }).join('') + '</div>';
+  }
+
+  function weeklyReportEmailPreviewHtml(bodyText) {
+    var lines = String(bodyText || '').split(/\r?\n/);
+    var html = '';
+    var inList = false;
+    var inSubList = false;
+    var inSig = false;
+    function closeLists() {
+      if (inSubList) { html += '</ul>'; inSubList = false; }
+      if (inList) { html += '</ul>'; inList = false; }
+    }
+    for (var i = 0; i < lines.length; i++) {
+      var raw = lines[i];
+      var trimmed = raw.trim();
+      if (!inSig && /^Best regards,/i.test(trimmed)) {
+        closeLists();
+        inSig = true;
+        html += '<div class="wr-mail-sig">' + esc(raw);
+        continue;
+      }
+      if (inSig) {
+        html += '\n' + esc(raw);
+        continue;
+      }
+      if (!trimmed) {
+        closeLists();
+        continue;
+      }
+      if (/^(Done|In Progress|Next Week)$/i.test(trimmed)) {
+        closeLists();
+        html += '<h4>' + esc(trimmed) + '</h4>';
+        continue;
+      }
+      if (/^\s{4}[-•]\s+/.test(raw) || /^\s{2,}[-•]\s+/.test(raw)) {
+        var subTxt = trimmed.replace(/^[-•]\s+/, '');
+        if (!inList) { html += '<ul>'; inList = true; }
+        if (!inSubList) { html += '<ul>'; inSubList = true; }
+        html += '<li>' + esc(subTxt) + '</li>';
+        continue;
+      }
+      if (/^[-•]\s+/.test(trimmed)) {
+        if (inSubList) { html += '</ul>'; inSubList = false; }
+        if (!inList) { html += '<ul>'; inList = true; }
+        html += '<li>' + esc(trimmed.replace(/^[-•]\s+/, '')) + '</li>';
+        continue;
+      }
+      closeLists();
+      if (/^Project:/i.test(trimmed)) {
+        html += '<p><b>' + esc(trimmed) + '</b></p>';
+      } else {
+        html += '<p>' + esc(trimmed) + '</p>';
+      }
+    }
+    closeLists();
+    if (inSig) html += '</div>';
+    return '<div class="wr-mail-body">' + html + '</div>';
+  }
+
+  function weeklyReportDiscordMsgsHtml(wr) {
+    var list = (wr && wr.discordSignals) || [];
+    var foot = '<div class="wr-task-meta" style="margin-top:10px;justify-content:space-between">' +
+      '<span>Nguồn: Discord kênh báo cáo QA</span>' +
+      '<a class="btn sm ghost" href="#cleanup">' + IC.trash + ' Dọn dẹp tin nhắn Discord →</a>' +
+    '</div>';
+    if (!list.length) {
+      return '<div class="dc-empty">Chưa nhận diện được tin nhắn báo cáo nào trên Discord trong tuần này. Bấm <b>Đồng bộ Discord</b> để quét lại.</div>' + foot;
+    }
+    return '<div class="wr-msg-list">' + list.map(function (m) {
+      var stBadge = m.status === 'done'
+        ? pill('PASS', 'DONE')
+        : (m.failCount > 0 ? pill('FAIL', m.failCount + ' failed') : pill('RUNNING', 'IN PROGRESS'));
+      return '<div class="wr-msg-item">' +
+        '<div class="wr-msg-head">' +
+          '<span><b>' + esc(m.authorName || 'bot') + '</b> · <span class="dc-time">' + esc(fmt(m.sentAt)) + '</span></span>' +
+          stBadge +
+        '</div>' +
+        '<div class="wr-task-title">' + esc(m.displayTitle || m.rawTitle || '-') + '</div>' +
+        '<div class="wr-msg-content">' + esc(m.content || '') + '</div>' +
+      '</div>';
+    }).join('') + '</div>' + foot;
+  }
+
+  function weeklyReportHtml() {
+    var stale = !weeklyReportState.fetchedAt || (Date.now() - weeklyReportState.fetchedAt > 5 * 60000);
+    if ((!weeklyReportState.data || stale) && !weeklyReportState.loading && !weeklyReportState.err) {
+      loadWeeklyReport(false);
+    }
+    var wr = weeklyReportState.data;
+    var refreshBtn = '<button class="btn" data-weekly-act="refresh"' + (weeklyReportState.loading ? ' disabled' : '') + '>' + (weeklyReportState.loading ? 'Đang đồng bộ...' : 'Đồng bộ Discord &amp; Sheet') + '</button>';
+    if (!wr) {
+      var msg = weeklyReportState.err ? '<div class="empty">' + esc(weeklyReportState.err) + '</div>' : '<div class="empty">Đang tổng hợp Weekly QA Report từ Discord...</div>';
+      return card('Weekly QA Report', msg, { actions: refreshBtn });
+    }
+    var doneCount = (wr.doneTasks || []).length;
+    var ipCount = (wr.inProgressTasks || []).length;
+    var msgCount = (wr.discordSignals && wr.discordSignals.length) || (wr.signals && wr.signals.activityEntriesCount) || 0;
+    var weekLbl = (wr.week && wr.week.label) || '-';
+
+    var toolbar = '<div class="wr-toolbar">' +
+      '<div class="wr-toolbar-info">' +
+        '<span class="wr-week-badge">Tuần ' + esc(weekLbl) + '</span>' +
+        (wr.isFridayFinal ? pill('PASS', 'FRIDAY FINAL') : pill('RUNNING', 'LIVE T2–T6')) +
+        '<span class="small muted">Cập nhật: ' + esc(fmt(wr.generatedAt)) + '</span>' +
+      '</div>' +
+      '<div class="wr-toolbar-actions">' +
+        refreshBtn +
+        '<button class="btn" data-weekly-act="copy-subject">Copy Tiêu đề</button>' +
+        '<button class="btn primary" data-weekly-act="copy">Copy Email</button>' +
+        '<a class="btn" href="https://mail.heysheep.sg/webmail/mail/" target="_blank" rel="noopener">Mở Webmail</a>' +
+      '</div>' +
+    '</div>';
+
+    var kpis = '<div class="kpis">' +
+      kpi('Tuần báo cáo', weekLbl, wr.isFridayFinal ? 'Friday Final (đã chốt)' : 'Live tự động cập nhật', wr.isFridayFinal ? 'is-pass' : 'is-running') +
+      kpi('Task Done', String(doneCount), 'Hoàn thành trong tuần', doneCount > 0 ? 'is-pass' : '') +
+      kpi('In Progress', String(ipCount), 'Đang theo dõi / retest', ipCount > 0 ? 'is-waiting' : '') +
+      kpi('Tin nhắn Discord', String(msgCount), 'Đã nhận diện trong tuần') +
+    '</div>';
+
+    var warnHtml = wr.discordSyncWarning
+      ? '<div class="banner is-warn">' + IC.alert + '<div class="grow small"><b>Lưu ý đồng bộ Discord:</b> ' + esc(wr.discordSyncWarning) + '</div></div>'
+      : '';
+
+    var currentBody = weeklyReportState.customBody || wr.bodyText || '';
+    var hasCustom = Boolean(weeklyReportState.customBody && weeklyReportState.customBody !== wr.bodyText);
+    var emailModeSeg = '<div class="wr-seg">' +
+      '<button type="button" class="wr-seg-btn' + (!weeklyReportState.editMode ? ' is-active' : '') + '" data-weekly-act="mode-preview">Xem trước Email</button>' +
+      '<button type="button" class="wr-seg-btn' + (weeklyReportState.editMode ? ' is-active' : '') + '" data-weekly-act="mode-edit">Chỉnh sửa nhanh</button>' +
+    '</div>' + (hasCustom ? '<button type="button" class="btn sm ghost" data-weekly-act="reset-edit">Khôi phục mặc định</button>' : '');
+
+    var mailMeta = '<dl class="wr-mail-meta">' +
+      '<dt>Tiêu đề</dt><dd><b>' + esc(wr.subject || '') + '</b></dd>' +
+      '<dt>Người nhận</dt><dd>' + esc(wr.to || '') + '</dd>' +
+      '<dt>Ngày tạo</dt><dd>' + esc(fmt(wr.generatedAt)) + '</dd>' +
+    '</dl>';
+
+    var bodyView = weeklyReportState.editMode
+      ? '<textarea id="weeklyEmailEditor" class="wr-editor">' + esc(currentBody) + '</textarea>'
+      : weeklyReportEmailPreviewHtml(currentBody);
+
+    var emailCard = card('Mẫu Email Weekly QA Report', mailMeta + bodyView, { actions: emailModeSeg });
+
+    var sideTab = weeklyReportState.sideTab === 'messages' ? 'messages' : 'tasks';
+    var sideSeg = '<div class="wr-seg">' +
+      '<button type="button" class="wr-seg-btn' + (sideTab === 'tasks' ? ' is-active' : '') + '" data-weekly-act="tab-tasks">Task (' + (doneCount + ipCount) + ')</button>' +
+      '<button type="button" class="wr-seg-btn' + (sideTab === 'messages' ? ' is-active' : '') + '" data-weekly-act="tab-messages">Tin nhắn Discord (' + msgCount + ')</button>' +
+    '</div>';
+
+    var sideContent = sideTab === 'messages'
+      ? card('Tin nhắn Discord đã nhận diện', weeklyReportDiscordMsgsHtml(wr), { actions: sideSeg })
+      : '<div class="wr-side-col">' +
+          card('Done (' + doneCount + ')', weeklyReportTasksHtml(wr.doneTasks, true), { actions: sideSeg }) +
+          card('In Progress (' + ipCount + ')', weeklyReportTasksHtml(wr.inProgressTasks, false)) +
+        '</div>';
+
+    return toolbar + kpis + warnHtml + '<div class="wr-workspace">' + emailCard + sideContent + '</div>';
+  }
+
+  function renderWeeklyReport() {
+    setHTML('sec-weekly-report', '<div class="banner"><div class="grow small muted">Tổng hợp báo cáo tuần từ tin nhắn Discord (Hugo &amp; bot), trình bày theo mẫu Email chuẩn để xem trước, chỉnh sửa nhanh và copy gửi ngay.</div></div>' + weeklyReportHtml());
   }
 
   function renderReport() {
@@ -2185,6 +2424,7 @@
     if (t.id === 'fltSearch') { filters.q = t.value; clearTimeout((renderEvents as any)._t); (renderEvents as any)._t = setTimeout(renderEvents, 200); }
     if (t.id === 'authSearch') { authFilter.q = t.value; clearTimeout((renderAuth as any)._t); (renderAuth as any)._t = setTimeout(function () { renderAuth(); refreshTotp(true); }, 250); }
     if (t.id === 'docFilterSearch') { docFilter.q = t.value; applyDocFilter(); }
+    if (t.id === 'weeklyEmailEditor') { weeklyReportState.customBody = t.value; }
     if (t.id === 'discordMsgIdInput') { discordManualIdVal = t.value; }
     if (t.id === 'discordEditInput') {
       discordEditState.content = t.value;
@@ -2200,11 +2440,65 @@
     var ta = document.createElement('textarea'); ta.value = text; ta.setAttribute('readonly', ''); ta.style.position = 'fixed'; ta.style.opacity = '0';
     document.body.appendChild(ta); ta.select(); try { document.execCommand('copy'); } catch (_) { /* nothing else to try */ } ta.remove();
   }
+  document.addEventListener('click', function (e) {
+    var btn = e.target && (e.target as HTMLElement).closest ? (e.target as HTMLElement).closest('[data-weekly-act]') : null;
+    if (!btn) return;
+    var wa = btn.getAttribute('data-weekly-act');
+    if (wa === 'refresh') loadWeeklyReport(true);
+    if (wa === 'mode-preview' && weeklyReportState.data) {
+      weeklyReportState.editMode = false;
+      renderWeeklyReport();
+    }
+    if (wa === 'mode-edit' && weeklyReportState.data) {
+      weeklyReportState.editMode = true;
+      renderWeeklyReport();
+    }
+    if (wa === 'reset-edit' && weeklyReportState.data) {
+      weeklyReportState.customBody = '';
+      toast('Đã khôi phục nội dung email mặc định');
+      renderWeeklyReport();
+    }
+    if (wa === 'tab-tasks' && weeklyReportState.data) {
+      weeklyReportState.sideTab = 'tasks';
+      renderWeeklyReport();
+    }
+    if (wa === 'tab-messages' && weeklyReportState.data) {
+      weeklyReportState.sideTab = 'messages';
+      renderWeeklyReport();
+    }
+    if (wa === 'copy-subject' && weeklyReportState.data) {
+      var subj = weeklyReportState.data.subject || '';
+      if (navigator.clipboard && window.isSecureContext) {
+        navigator.clipboard.writeText(subj).then(function () { toast('Đã copy tiêu đề: ' + subj); }, function () { fallbackCopy(subj); toast('Đã copy tiêu đề!'); });
+      } else { fallbackCopy(subj); toast('Đã copy tiêu đề!'); }
+    }
+    if (wa === 'copy' && weeklyReportState.data) {
+      var txt = weeklyReportState.customBody || weeklyReportState.data.bodyText || weeklyReportState.data.fullEmailText || '';
+      if (navigator.clipboard && window.isSecureContext) {
+        navigator.clipboard.writeText(txt).then(function () { toast('Đã copy nội dung Weekly QA Report!'); }, function () { fallbackCopy(txt); toast('Đã copy nội dung Weekly QA Report!'); });
+      } else {
+        fallbackCopy(txt);
+        toast('Đã copy nội dung Weekly QA Report!');
+      }
+    }
+  });
   // office.js writes action results into #floorMsg (Task section); mirror them as a toast so every section sees them
   var fm = $('floorMsg');
   if (fm && window.MutationObserver) new MutationObserver(function () { if (!fm.hidden && fm.textContent) toast(fm.textContent, fm.classList.contains('err')); }).observe(fm, { childList: true, characterData: true, subtree: true, attributes: true, attributeFilter: ['hidden'] });
 
   if (window.PacxDayNight) window.PacxDayNight.mountControl($('pxTheme'));
+  (function initNavCollapse() {
+    var appEl = $('app');
+    var btn = $('btnNavToggle');
+    if (!appEl || !btn) return;
+    try {
+      if (localStorage.getItem('pacx.navCollapsed') === '1') appEl.classList.add('is-nav-collapsed');
+    } catch (_) {}
+    btn.addEventListener('click', function () {
+      var collapsed = appEl.classList.toggle('is-nav-collapsed');
+      try { localStorage.setItem('pacx.navCollapsed', collapsed ? '1' : '0'); } catch (_) {}
+    });
+  })();
   route();
   loadState();
   loadHub();

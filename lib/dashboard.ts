@@ -17,6 +17,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { REPO_ROOT } from './env.js';
 import { activityOfJob } from './activity.js';
+import { generateAndSaveWeeklyReport, getReportingWeekWindow, syncDiscordChannelForWeek, verifyWeeklyTaskSheets } from './weekly-report.js';
 import { taskProgress, stageAverages, ribbonStepOf, STAGES } from './progress.js';
 import {
   readOrchestratorTelemetry,
@@ -754,6 +755,7 @@ const NAV = [
   ['office', 'Văn phòng 3D', IC.office],
   ['automation', 'Automation', IC.run, 'Kiểm thử'],
   ['report', 'Báo cáo', IC.report],
+  ['weekly-report', 'Báo cáo tuần', IC.doc],
   ['smoke', 'Smoke / Hồi quy', IC.smoke],
   ['auth', 'Auth', IC.auth, 'Hệ thống'],
   ['trello', 'Trello', IC.trello],
@@ -774,11 +776,14 @@ const PAGE = (refresh, uiLocation) => `<!doctype html><html lang="vi"><head><met
 </head><body>
 <div class="app" id="app">
   <aside class="nav" id="nav" aria-label="Điều hướng">
-    <a class="nav-brand" href="#overview">${IC.logo}<span><b>PACX QA</b><small>Bảng điều khiển hợp nhất</small></span></a>
+    <div class="nav-head">
+      <a class="nav-brand" href="#overview" title="PACX QA - Bảng điều khiển hợp nhất">${IC.logo}<span><b>PACX QA</b><small>Bảng điều khiển hợp nhất</small></span></a>
+      <button type="button" class="nav-toggle" id="btnNavToggle" title="Thu gọn / Mở rộng thanh điều hướng" aria-label="Thu gọn / Mở rộng thanh điều hướng"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"/></svg></button>
+    </div>
     <nav class="nav-list" role="tablist">
-      ${NAV.map(([id, label, icon, group]) => `${group ? `<div class="nav-group" role="presentation">${group}</div>` : ''}<a class="nav-item" href="#${id}" data-sec="${id}" role="tab">${icon}<span class="nav-label">${label}</span><span class="nav-badge" id="badge-${id}" hidden></span></a>`).join('\n      ')}
+      ${NAV.map(([id, label, icon, group]) => `${group ? `<div class="nav-group" role="presentation">${group}</div>` : ''}<a class="nav-item" href="#${id}" data-sec="${id}" title="${label}" role="tab">${icon}<span class="nav-label">${label}</span><span class="nav-badge" id="badge-${id}" hidden></span></a>`).join('\n      ')}
     </nav>
-    <div class="nav-health" id="navHealth" aria-label="Tình trạng 3 bot"></div>
+    <div class="nav-health" id="navHealth" aria-label="Tình trạng 4 bot"></div>
   </aside>
   <div class="main">
     <header class="topbar">
@@ -837,6 +842,7 @@ const PAGE = (refresh, uiLocation) => `<!doctype html><html lang="vi"><head><met
       </section>
       <section class="sec" id="sec-automation" data-title="Automation (chạy test)"></section>
       <section class="sec" id="sec-report" data-title="Báo cáo test"></section>
+      <section class="sec" id="sec-weekly-report" data-title="Báo cáo tuần (T2–T6)"></section>
       <section class="sec" id="sec-smoke" data-title="Smoke / Hồi quy"></section>
       <section class="sec" id="sec-auth" data-title="Auth"></section>
       <section class="sec" id="sec-trello" data-title="Trello"></section>
@@ -1142,6 +1148,49 @@ export function startDashboard(ctx: Record<string, any>, port: number, refreshSe
     }
     if (pathname === '/api/hub') {
       getHub().then((h) => json(200, h), (e) => json(500, { ok: false, error: String(e?.message || e) }));
+      return;
+    }
+    if (pathname === '/api/weekly-report' && req.method === 'GET') {
+      try {
+        const pacxRootW = ctx.cfg?.pacxRoot || 'S:\\JOB\\PACX\\PACX';
+        const trelloRootW = process.env.TRELLO_BOT_ROOT || 'S:\\work-space\\trello-claude-bot';
+        const curFile = path.join(runDir, 'state', 'weekly-reports', 'current.json');
+        const forceRefresh = urlObj.searchParams.get('refresh') === '1';
+        const currentWeekKey = getReportingWeekWindow(Date.now(), ctx.cfg?.weeklyReport?.utcOffsetHours ?? 7).weekKey;
+        let report = !forceRefresh ? readJsonSafe(curFile, null) : null;
+        if (!report || report?.week?.weekKey !== currentWeekKey) {
+          report = generateAndSaveWeeklyReport({
+            pacxRoot: pacxRootW,
+            runDir,
+            trelloRoot: trelloRootW,
+            botCfg: ctx.cfg || {},
+          });
+        }
+        return json(200, { ok: true, report });
+      } catch (e: any) {
+        return json(500, { ok: false, error: String(e?.message || e) });
+      }
+    }
+    if (pathname === '/api/weekly-report/refresh' && req.method === 'POST') {
+      const origin = String(req.headers.origin || '');
+      const fwdHost = String(req.headers['x-forwarded-host'] || host);
+      const okOrigin = !origin || origin === `http://${host}` || (!isDirectLocal && dashToken && (origin === `https://${fwdHost}` || origin === `https://${host}`));
+      if (req.headers['x-pacx-dash'] !== '1' || !okOrigin) return json(403, { ok: false, error: 'forbidden' });
+      const pacxRootW = ctx.cfg?.pacxRoot || 'S:\\JOB\\PACX\\PACX';
+      const trelloRootW = process.env.TRELLO_BOT_ROOT || 'S:\\work-space\\trello-claude-bot';
+      syncDiscordChannelForWeek({ runDir, trelloRoot: trelloRootW })
+        .then(async (syncRes) => {
+          try { await verifyWeeklyTaskSheets({ runDir, trelloRoot: trelloRootW }); } catch { /* best effort */ }
+          const report = generateAndSaveWeeklyReport({
+            pacxRoot: pacxRootW,
+            runDir,
+            trelloRoot: trelloRootW,
+            botCfg: ctx.cfg || {},
+            discordSyncWarning: syncRes?.ok ? undefined : syncRes?.error,
+          });
+          return json(200, { ok: true, report });
+        })
+        .catch((e: any) => json(500, { ok: false, error: String(e?.message || e) }));
       return;
     }
     // the worker proxies: reads pass; anything that changes state needs the same guard as /api/action (custom header,

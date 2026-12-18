@@ -29,6 +29,8 @@ import { readTaskQuality } from './lib/quality.js';
 import { readAccount, createAccount } from './lib/admin.js';
 import { loadRegistry } from './lib/projects.js';
 import { runBackup, backupDue, recordBackup, DEFAULT_BACKUP } from './lib/backup.js';
+import { notifyWindows } from './lib/alerts.js';
+import { generateAndSaveWeeklyReport, loadWeeklyReportConfig, shouldAutoUpdateWeeklyReport, syncDiscordChannelForWeek, verifyWeeklyTaskSheets } from './lib/weekly-report.js';
 import { readFirebaseDbStatus, checkFirestoreHealth, syncAllToFirestore, pullAllFromFirestore, previewStaleFirestoreData, pruneStaleFirestoreData, queueFirestoreSync, queueFirestoreDelete } from './lib/firebase-db.js';
 import { evaluateAutoGate, DEFAULT_AUTO_GATE } from './lib/auto-gate.js';
 import { answerQuestion, pendingAnswers, markAnswersApplied, autoResolveQuestions, FILE_OK as Q_FILE_OK } from './lib/questions.js';
@@ -3215,6 +3217,52 @@ function runScheduledAutomationTick() {
   }
 }
 
+async function runWeeklyReportTick() {
+  if (process.env.PACX_BOT_HOME) return;
+  const liveCfg = readJson(path.join(HERE, 'config', 'bot.json'), cfg);
+  const wCfg = loadWeeklyReportConfig(liveCfg);
+  const currentPath = path.join(DIRS.state, 'weekly-reports', 'current.json');
+  const prev = readJson(currentPath, null);
+  const check = shouldAutoUpdateWeeklyReport(wCfg, prev, Date.now());
+  if (!check.due) return;
+
+  const trelloRoot = process.env.TRELLO_BOT_ROOT || 'S:\\work-space\\trello-claude-bot';
+  try { await syncDiscordChannelForWeek({ runDir: RUN, trelloRoot, offsetHours: wCfg.utcOffsetHours }); } catch {}
+  try { await verifyWeeklyTaskSheets({ runDir: RUN, trelloRoot, offsetHours: wCfg.utcOffsetHours }); } catch {}
+  const notifiedAt = check.isFridayFinalTick ? now() : undefined;
+  const report = generateAndSaveWeeklyReport({
+    pacxRoot: PACX,
+    runDir: RUN,
+    trelloRoot,
+    botCfg: liveCfg,
+    fridayNotifiedAt: notifiedAt ?? null,
+  });
+  log('weekly-report', `updated ${report.subject}: Done=${report.doneTasks.length}, InProgress=${report.inProgressTasks.length}${check.isFridayFinalTick ? ' [FRIDAY FINAL]' : ''}`);
+  if (check.isFridayFinalTick && wCfg.notifyWindowsOnFriday) {
+    notifyWindows(
+      `Weekly QA Report (${report.week.label})`,
+      `Đã chốt báo cáo Thứ 6: ${report.doneTasks.length} Done, ${report.inProgressTasks.length} In Progress. Mở Dashboard mục Báo cáo để copy gửi mail.`,
+    );
+  }
+}
+
+function isNodeProcessAlive(pid: number): boolean {
+  if (!pidAlive(pid)) return false;
+  if (process.platform !== 'win32') return true;
+  try {
+    const r = spawnSync('tasklist', ['/FI', `PID eq ${pid}`, '/FO', 'CSV', '/NH'], {
+      encoding: 'utf8',
+      timeout: 3000,
+      windowsHide: true,
+    });
+    const out = String(r.stdout || '').toLowerCase();
+    if (!out || out.includes('no tasks are running')) return false;
+    return out.includes('node.exe');
+  } catch {
+    return true;
+  }
+}
+
 if (cmd === 'run') {
   if (!positional.length) { console.error('usage: run <ID> [<ID> ...] [--site SG] [--from stage] [--profile p] [--ai kind=spec] [--allow-in-progress]'); process.exit(2); }
   try { summary(await Promise.all(positional.map((id) => runTask(id, site, flag('from'))))); }
@@ -3269,6 +3317,12 @@ if (cmd === 'run') {
   finally { await closeCachedCdp(); }
 } else if (cmd === 'watch') {
   const wl = path.join(DIRS.state, 'watch.lock');
+  if (fs.existsSync(wl)) {
+    const existing = readJson(wl, null);
+    if (existing && existing.pid && !isNodeProcessAlive(Number(existing.pid))) {
+      try { fs.unlinkSync(wl); } catch {}
+    }
+  }
   if (!tryTake(wl, 24 * 3600e3)) { console.error('another `bot watch` is already running'); process.exit(1); }
   process.on('exit', () => { try { fs.unlinkSync(wl); } catch {} });
   process.on('SIGINT', async () => { await closeCachedCdp(); process.exit(0); });
@@ -3294,6 +3348,7 @@ if (cmd === 'run') {
       else log('watch', 'outside working hours, sleeping');
     }
     runScheduledAutomationTick();
+    await runWeeklyReportTick().catch(() => {});
     fs.writeFileSync(wl, JSON.stringify({ pid: process.pid, at: Date.now() }));
     await sleep(every);
   }
@@ -3558,6 +3613,30 @@ if (cmd === 'run') {
   for (const k of ['_common', '_autonomy', '_auth', 'scan', 'plan', 'analyze-worker', 'analyze-merge', 'cases-worker', 'cases-merge', 'review-cases', 'sheet', 'spec-gen', 'execute', 'review-results', 'bug', 'audit', 'state-merge', 'retest-plan', 'retest-execute', 'sheet-gap', 'sheet-fail', 'execute-sf', 'execute-api', 'execute-publish', 'doc', 'doc-draft', 'doc-publish', 'security-audit', 'close', 'answers-apply'])
     ok(fs.existsSync(path.join(DIRS.prompts, `${k}.md`)), `prompt ${k}`);
   showAi();
+} else if (cmd === 'weekly-report') {
+  const dateArg = flag('date');
+  const nowMs = dateArg ? Date.parse(`${dateArg}T12:00:00+07:00`) : Date.now();
+  if (!Number.isFinite(nowMs)) { console.error('invalid --date (expected YYYY-MM-DD)'); process.exit(2); }
+  const liveCfg = readJson(path.join(HERE, 'config', 'bot.json'), cfg);
+  const trelloRoot = process.env.TRELLO_BOT_ROOT || 'S:\\work-space\\trello-claude-bot';
+  await syncDiscordChannelForWeek({ runDir: RUN, trelloRoot, nowMs }).catch(() => {});
+  const report = generateAndSaveWeeklyReport({
+    pacxRoot: PACX,
+    runDir: RUN,
+    trelloRoot,
+    botCfg: liveCfg,
+    nowMs,
+  });
+  if (rest.includes('--json')) {
+    console.log(JSON.stringify(report, null, 2));
+  } else {
+    console.log(report.fullEmailText);
+    if (!rest.includes('--stdout')) {
+      console.log('\n---');
+      console.log(`Saved (${report.doneTasks.length} Done, ${report.inProgressTasks.length} In Progress):`);
+      for (const p of report.savedPaths) console.log(`  - ${p}`);
+    }
+  }
 } else {
-  console.log('commands: run | auto | watch | retest | launch | approve | status | stop | reset | ai | doctor | db   (header of bot.mjs)');
+  console.log('commands: run | auto | watch | retest | launch | approve | status | stop | reset | ai | weekly-report | doctor | db   (header of bot.mjs)');
 }
