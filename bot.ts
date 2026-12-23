@@ -3629,7 +3629,7 @@ if (cmd === 'run') {
   try { await loadPlaywright({ pacxRoot: PACX, authBotRoot: cfg.authBot?.root }); pwOk = true; } catch {}
   try { cdpInfo = await findChromeCdpEndpoint(PACX); } catch {}
   ok(pwOk, 'Playwright runtime (0-token scripts: scan, plan-intake, sheet, drive, close, sf lane)');
-  ok(Boolean(cdpInfo), `Chrome CDP endpoint (${cdpInfo || 'not open; headless/profile fallback'})`);
+  ok(Boolean(cdpInfo), `Chrome CDP endpoint (${cdpInfo ? `${cdpInfo.type}: ${cdpInfo.url}` : 'not open; headless/profile fallback'})`);
   ok(binExists('playwright-cli'), 'playwright-cli (Storefront lane fallback)');
   ok(fs.existsSync(path.join(PACX, 'tools', 'close-task.cmd')), 'tools/close-task.cmd (close-out)');
   for (const k of ['_common', '_autonomy', '_auth', 'scan', 'plan', 'analyze-worker', 'analyze-merge', 'cases-worker', 'cases-merge', 'review-cases', 'sheet', 'spec-gen', 'execute', 'review-results', 'bug', 'audit', 'state-merge', 'retest-plan', 'retest-execute', 'sheet-gap', 'sheet-fail', 'execute-sf', 'execute-api', 'execute-publish', 'doc', 'doc-draft', 'doc-publish', 'security-audit', 'close', 'answers-apply'])
