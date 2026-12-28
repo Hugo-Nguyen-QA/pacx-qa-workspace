@@ -529,6 +529,8 @@ a.hcard:hover { border-color: var(--px-line-strong); }
 .dc-empty { padding: 14px 12px; text-align: center; font-size: var(--px-fs-sm); color: var(--px-ink-3); border: 1px dashed var(--px-line-strong); border-radius: var(--px-r-md); background: var(--px-surface-2); }
 .dc-actions { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
 .dc-edit-box { display: grid; gap: 8px; padding: 10px 12px; margin-bottom: 10px; border-radius: var(--px-r-md); background: var(--px-surface-2); border: 1px solid var(--px-accent); }
+.dc-confirm-box { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; padding: 10px 12px; margin-bottom: 10px; border-radius: var(--px-r-md); background: color-mix(in srgb, var(--px-fail) 10%, var(--px-surface-2)); border: 1px solid var(--px-fail); font-size: var(--px-fs-sm); color: var(--px-ink); }
+.dc-confirm-actions { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
 .dc-edit-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; font-size: var(--px-fs-xs); color: var(--px-ink-2); }
 .dc-edit-box textarea { width: 100%; min-height: 112px; padding: 8px 10px; border: 1px solid var(--px-line-strong); border-radius: var(--px-r-sm); background: var(--px-surface); color: var(--px-ink); font-family: var(--px-font-mono); font-size: var(--px-fs-xs); line-height: 1.45; resize: vertical; }
 .dc-edit-foot { display: flex; align-items: center; justify-content: flex-end; gap: 8px; }

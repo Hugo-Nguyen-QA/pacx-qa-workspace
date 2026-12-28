@@ -1637,6 +1637,7 @@
 
   var discordManualIdVal = '';
   var discordEditState = { id: '', content: '', loading: false, saving: false };
+  var discordConfirmState = { mode: '', id: '', count: 0, busy: false, manual: false };
   function isDiscordInputFocused() {
     var ae = document.activeElement;
     return Boolean(ae && (ae.id === 'discordMsgIdInput' || ae.id === 'discordEditInput'));
@@ -1663,6 +1664,17 @@
       '<button type="button" class="btn sm danger" id="btnDeleteDiscordById"' + (dCanAct ? '' : ' disabled') + '>' + IC.trash + ' Xóa theo ID</button>' +
       '<span class="dc-hint">Giữ log theo ngày VN · không tự xóa tin thật</span>' +
       '</div>';
+    var confirmBoxHtml = discordConfirmState.mode
+      ? '<div id="discordConfirmBox" class="dc-confirm-box">' +
+          '<span>' + (discordConfirmState.mode === 'all'
+            ? 'Xác nhận xóa <b>TOÀN BỘ ' + esc(discordConfirmState.count) + ' tin nhắn</b> do bot gửi trong hôm nay khỏi kênh Discord?'
+            : 'Xác nhận xóa tin nhắn Discord <span class="chip">#' + esc(discordConfirmState.id) + '</span> khỏi kênh?') + '</span>' +
+          '<div class="dc-confirm-actions">' +
+            '<button type="button" class="btn sm ghost" id="btnCancelDiscordConfirm"' + (discordConfirmState.busy ? ' disabled' : '') + '>Hủy</button>' +
+            '<button type="button" class="btn sm danger" id="btnConfirmDiscordDelete"' + (!dCanAct || discordConfirmState.busy ? ' disabled' : '') + '>' + IC.trash + ' ' + (discordConfirmState.busy ? 'Đang xóa...' : 'Xác nhận xóa') + '</button>' +
+          '</div>' +
+        '</div>'
+      : '';
     var editLen = discordEditState.content.length;
     var editBoxHtml = discordEditState.id
       ? '<div id="discordEditBox" class="dc-edit-box">' +
@@ -1701,7 +1713,7 @@
         '</div>';
       }).join('') + '</div>'
       : '<div class="dc-empty">Chưa có tin nhắn Discord nào trong ngày hôm nay. Bấm <b>Đồng bộ</b> để tải từ kênh hoặc dán Message ID ở trên để sửa/xóa.</div>';
-    return card('Dọn dẹp tin nhắn Discord bot gửi hôm nay (' + esc(dDay) + ')', manualRow + editBoxHtml + listHtml, { actions: dAct, sub: dMsgs.length + ' tin hôm nay · kiểm soát, sửa & xóa nhanh nếu gửi sai' });
+    return card('Dọn dẹp tin nhắn Discord bot gửi hôm nay (' + esc(dDay) + ')', manualRow + confirmBoxHtml + editBoxHtml + listHtml, { actions: dAct, sub: dMsgs.length + ' tin hôm nay · kiểm soát, sửa & xóa nhanh nếu gửi sai' });
   }
 
   var cleanupTaskSel = {};
@@ -2304,25 +2316,69 @@
         });
       return;
     }
+    if (t.closest('#btnCancelDiscordConfirm')) {
+      if (discordConfirmState.busy) return;
+      discordConfirmState = { mode: '', id: '', count: 0, busy: false, manual: false };
+      renderCleanup();
+      return;
+    }
+    if (t.closest('#btnConfirmDiscordDelete')) {
+      if (!discordConfirmState.mode || discordConfirmState.busy) return;
+      var cState = { mode: discordConfirmState.mode, id: discordConfirmState.id, manual: discordConfirmState.manual };
+      discordConfirmState.busy = true;
+      renderCleanup();
+      if (cState.mode === 'all') {
+        fetch('/api/trello/discord/messages', {
+          method: 'DELETE',
+          headers: { 'x-pacx-dash': '1' }
+        })
+          .then(function (r) { return r.json(); })
+          .then(function (o) {
+            discordConfirmState = { mode: '', id: '', count: 0, busy: false, manual: false };
+            toast('Đã xóa ' + (o.deletedCount || 0) + '/' + (o.total || 0) + ' tin nhắn Discord hôm nay.', !o.ok);
+            renderCleanup();
+            loadHub();
+          })
+          .catch(function (err) {
+            discordConfirmState.busy = false;
+            toast('Lỗi kết nối: ' + err.message, true);
+            renderCleanup();
+          });
+      } else {
+        fetch('/api/trello/discord/messages/' + encodeURIComponent(cState.id), {
+          method: 'DELETE',
+          headers: { 'x-pacx-dash': '1' }
+        })
+          .then(function (r) { return r.json(); })
+          .then(function (o) {
+            if (!o.ok) {
+              discordConfirmState.busy = false;
+              toast('Không xóa được tin Discord: ' + (o.error || 'lỗi'), true);
+              renderCleanup();
+              return;
+            }
+            if (cState.manual) discordManualIdVal = '';
+            discordConfirmState = { mode: '', id: '', count: 0, busy: false, manual: false };
+            toast('Đã xóa tin nhắn Discord #' + cState.id);
+            renderCleanup();
+            loadHub();
+          })
+          .catch(function (err) {
+            discordConfirmState.busy = false;
+            toast('Lỗi kết nối: ' + err.message, true);
+            renderCleanup();
+          });
+      }
+      return;
+    }
     var delDisc = t.closest('[data-del-discord]');
     if (delDisc || t.closest('#btnDeleteDiscordById')) {
       var dmId = delDisc ? delDisc.getAttribute('data-del-discord') : (($('discordMsgIdInput') && $('discordMsgIdInput').value) || discordManualIdVal || '').trim();
       if (!/^\d{10,30}$/.test(String(dmId || ''))) { toast('Message ID Discord không hợp lệ (cần dãy số ID tin nhắn).', true); return; }
-      if (!window.confirm('Xóa tin nhắn Discord #' + dmId + ' khỏi kênh?')) return;
-      var btnEl = delDisc || t.closest('#btnDeleteDiscordById');
-      btnEl.disabled = true;
-      fetch('/api/trello/discord/messages/' + encodeURIComponent(dmId), {
-        method: 'DELETE',
-        headers: { 'x-pacx-dash': '1' }
-      })
-        .then(function (r) { return r.json(); })
-        .then(function (o) {
-          if (!o.ok) { btnEl.disabled = false; toast('Không xóa được tin Discord: ' + (o.error || 'lỗi'), true); return; }
-          if (!delDisc) discordManualIdVal = '';
-          toast('Đã xóa tin nhắn Discord #' + dmId);
-          loadHub();
-        })
-        .catch(function (err) { btnEl.disabled = false; toast('Lỗi kết nối: ' + err.message, true); });
+      discordConfirmState = { mode: 'one', id: String(dmId), count: 1, busy: false, manual: !delDisc };
+      renderCleanup();
+      var cBox = $('discordConfirmBox');
+      if (cBox && cBox.scrollIntoView) cBox.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
       return;
     }
     if (t.closest('#btnSyncDiscordToday')) {
@@ -2343,19 +2399,11 @@
       return;
     }
     if (t.closest('#btnClearDiscordToday')) {
-      if (!window.confirm('Xóa TOÀN BỘ tin nhắn do bot gửi trong hôm nay khỏi kênh Discord?')) return;
-      var clrBtn = t.closest('#btnClearDiscordToday');
-      clrBtn.disabled = true;
-      fetch('/api/trello/discord/messages', {
-        method: 'DELETE',
-        headers: { 'x-pacx-dash': '1' }
-      })
-        .then(function (r) { return r.json(); })
-        .then(function (o) {
-          toast('Đã xóa ' + (o.deletedCount || 0) + '/' + (o.total || 0) + ' tin nhắn Discord hôm nay.', !o.ok);
-          loadHub();
-        })
-        .catch(function (err) { clrBtn.disabled = false; toast('Lỗi kết nối: ' + err.message, true); });
+      var totalToday = (H && H.trello && H.trello.report && H.trello.report.discordMessages) ? H.trello.report.discordMessages.length : 0;
+      discordConfirmState = { mode: 'all', id: '', count: totalToday, busy: false, manual: false };
+      renderCleanup();
+      var clrBox = $('discordConfirmBox');
+      if (clrBox && clrBox.scrollIntoView) clrBox.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
       return;
     }
     if (t.closest('#btnCleanupConfirm')) {
