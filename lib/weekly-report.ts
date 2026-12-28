@@ -218,7 +218,7 @@ export function formatDisplayTitle(rawTitle: string): string {
     .replace(/\s*\(re-opened[^)]*\)\s*/gi, ' ')
     .replace(/\s{2,}/g, ' ')
     .trim();
-  if (!/^\[PACX\]/i.test(title)) {
+  if (!/^\[PACX(?:-[A-Z0-9]+)?\]/i.test(title)) {
     title = `[PACX] ${title}`;
   }
   return title;
@@ -256,7 +256,7 @@ function splitMultiTaskDiscordEntry(entry: Record<string, any>): Record<string, 
   if (/here is this week deployment list/i.test(content)) return [];
 
   const lines = content.split(/\r?\n/);
-  const taskLineRe = /^\s*(?:[-•]\s*)?(?:\[(?:PACX|PacX|PacXinvoice)\]|\[PACX-\d+\])/i;
+  const taskLineRe = /^\s*(?:[-•]\s*)?(?:\[(?:PACX(?:-[A-Z0-9]+)?|PacXinvoice)\])/i;
   const taskLineIndices: number[] = [];
   for (let i = 0; i < lines.length; i++) {
     if (taskLineRe.test(lines[i])) taskLineIndices.push(i);
@@ -311,8 +311,8 @@ export function parseDiscordMessageForWeekly(
   let rawTitle = cardName;
   if (!rawTitle) {
     const titleFromText =
-      content.match(/for\s+(?:the\s+)?(\[(?:PACX|PacXinvoice)\][^\n.!?]*)/i)?.[1] ||
-      content.match(/(\[(?:PACX|PacXinvoice)\][^\n.!?]*)/i)?.[1] ||
+      content.match(/for\s+(?:the\s+)?(\[(?:PACX(?:-[A-Z0-9]+)?|PacXinvoice)\][^\n.!?]*)/i)?.[1] ||
+      content.match(/(\[(?:PACX(?:-[A-Z0-9]+)?|PacXinvoice)\][^\n.!?]*)/i)?.[1] ||
       '';
     rawTitle = titleFromText.trim();
   }
@@ -629,8 +629,8 @@ export function parseSheetCsvSummary(
     const descVal = descCol >= 0 ? String(r[descCol] || '').trim() : '';
     const resVal = String(r[resultCol] || '').trim();
     if (!noVal && !descVal && !resVal) continue;
-    // Skip summary/total rows if No. is not numeric and there is no test description
-    if (noVal && !/^\d+$/.test(noVal) && !descVal) continue;
+    // Skip blank placeholder rows or summary rows with no description and no result
+    if (!descVal && !resVal) continue;
     if (!noVal && !descVal) continue;
 
     totalCases += 1;

@@ -268,3 +268,48 @@ test('verifyWeeklyTaskSheets reads task Sheet CSV and flags tasks with Fail/Pend
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test('collectWeeklyTasks parses [PACX-CRM] and other [PACX-*] prefixes without duplicating [PACX]', () => {
+  const { tmp, pacxRoot, runDir, trelloRoot } = makeFixtureRoot();
+  try {
+    fs.writeFileSync(
+      path.join(trelloRoot, 'data', 'discord-sent-messages.json'),
+      JSON.stringify({
+        dayKey: '2026-12-28',
+        items: [
+          {
+            id: 'crm-1',
+            sentAt: '2026-12-28T10:22:28.346Z',
+            authorName: 'PACX QA Bot',
+            content:
+              'I have completed testing the test cases for [PACX-CRM] Sync data CRM -> PacX. Found 4 failed test case(s). Moved card back to In Progress for bug fixing.\nhttps://docs.google.com/spreadsheets/d/SHEET1/edit?gid=206993597#gid=206993597',
+          },
+        ],
+      }),
+      'utf8',
+    );
+
+    const monMs = Date.parse('2026-12-28T17:50:00+07:00');
+    const data = collectWeeklyTasks({ pacxRoot, runDir, trelloRoot, nowMs: monMs });
+    assert.equal(data.inProgressTasks.length, 1);
+    assert.equal(data.inProgressTasks[0].displayTitle, '[PACX-CRM] Sync data CRM -> PacX');
+    assert.equal(data.inProgressTasks[0].failCount, 4);
+    assert.equal(data.inProgressTasks[0].sheetUrl, 'https://docs.google.com/spreadsheets/d/SHEET1/edit?gid=206993597#gid=206993597');
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('parseSheetCsvSummary ignores blank numbered template rows with no description and no result', () => {
+  const csv = [
+    'No.,Process Name,Test Description,Test Scenario,Expected Result,Severity,Result Test,Actual Result',
+    '1,,Verify login works,Open login,Logged in,,Pass,OK',
+    '2,,,,,,,',
+    '3,,,,,,,',
+  ].join('\n');
+  const parsed = parseSheetCsvSummary(csv, { sheetUrl: 'u', sheetId: 'S1', gid: '1' });
+  assert.equal(parsed.totalCases, 1);
+  assert.equal(parsed.passCount, 1);
+  assert.equal(parsed.pendingCount, 0);
+  assert.equal(parsed.allPassed, true);
+});
