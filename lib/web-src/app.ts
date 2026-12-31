@@ -621,11 +621,9 @@
     var activeOrErrCount = activeItems.filter(function (x) { return /^(RUNNING|QUEUED|FAILED|STOPPED)$/.test(x.status || ''); }).length;
 
     var kpiHtml = '<div class="kpis">' +
-      kpi('Mục đã tích', checkedCount + '/' + activeItems.length, runningCount ? runningCount + ' đang viết · ' + doneCount + ' đã xong' : (doneCount ? doneCount + ' đã xong (xem tab Đã xong) · ' + uncheckedCount + ' chưa tích' : (activeItems.length ? 'chờ xác nhận' : 'chưa quét')), checkedCount ? 'is-waiting' : (doneCount && !activeItems.length ? 'is-pass' : ''), '#doc-plan') +
-      kpi('Code staging vs main', dp.scannedAt ? '+' + (sm.aheadCount || 0) : '-', dp.scannedAt ? (sm.mainRecentCount || 0) + ' commit main từ ' + esc(sm.sinceDate || '-') : 'chưa quét source', '', '#doc-plan') +
-      kpi('Trang Staging', dp.scannedAt ? (sm.stagingReachable ? 'OK' : 'Cảnh báo') : '-', dp.scannedAt ? (esc(sm.stagingSite || 'SG') + (sm.portalNeedsLogin ? ' · Portal cần login' : (sm.stagingWarning ? ' · ' + esc(sm.stagingWarning) : ' · đọc thành công'))) : 'chưa kiểm tra web', dp.scannedAt ? (sm.stagingReachable ? 'is-pass' : 'is-waiting') : '', '#doc-plan') +
-      kpi('Google Doc gốc', dp.scannedAt ? (dm.docReadable ? 'v' + esc(dm.latestVersion || '?') : 'Cảnh báo') : '-', dp.scannedAt ? (dm.docReadable ? (dm.headingCount || 0) + ' heading' : esc(dm.docError || 'Chrome Docs chưa mở')) : 'chưa đọc Google Doc', dp.scannedAt ? (dm.docReadable ? 'is-pass' : 'is-waiting') : '', '#doc-plan') +
-      kpi('AI viết Doc', dp.batchRunning ? 'Đang viết' : shortAiLabel, 'Draft: ' + activeAiLabel + ' · Đăng Doc: ' + activePubLabel + ' (bấm để đổi)', dp.batchRunning ? 'is-running' : '', '#tasks') +
+      kpi('Mục đã tích', checkedCount + '/' + activeItems.length, runningCount ? runningCount + ' đang viết · ' + doneCount + ' xong' : (doneCount ? doneCount + ' đã xong · ' + uncheckedCount + ' chưa tích' : (activeItems.length ? 'chờ xác nhận' : 'chưa quét')), checkedCount ? 'is-waiting' : (doneCount && !activeItems.length ? 'is-pass' : ''), '#doc-plan') +
+      kpi('Staging & Doc gốc', dp.scannedAt ? (sm.stagingReachable && dm.docReadable ? 'Sẵn sàng' : 'Cần kiểm tra') : 'Chưa quét', dp.scannedAt ? ('+' + (sm.aheadCount || 0) + ' commit · Doc v' + esc(dm.latestVersion || '?')) : 'bấm Quét lại (0 token)', dp.scannedAt ? (sm.stagingReachable && dm.docReadable ? 'is-pass' : 'is-waiting') : '', '#doc-plan') +
+      kpi('AI viết Doc', dp.batchRunning ? 'Đang viết' : shortAiLabel, 'Draft: ' + shortAiLabel + ' · Đăng: ' + activePubLabel.replace(/^[^:]+:/, '').split(' → ')[0], dp.batchRunning ? 'is-running' : '', '#tasks') +
       '</div>';
 
     var scanSites = SITES.map(function (s) { return '<option value="' + esc(s) + '"' + ((sm.stagingSite || 'SG') === s ? ' selected' : '') + '>' + esc(s) + '</option>'; }).join('');
@@ -1612,12 +1610,21 @@
   }
 
   function renderWeeklyReport() {
-    setHTML('sec-weekly-report', '<div class="banner"><div class="grow small muted">Tự động đồng bộ mỗi khi Bot hoặc Hugo Nguyen gửi tin nhắn mới trên Discord (quét nền 45 giây/lần) và đối chiếu trực tiếp tab Google Sheet của từng task.</div></div>' + weeklyReportHtml());
+    setHTML('sec-weekly-report',
+      '<div class="cfgx-hub-head" style="margin-bottom:12px"><div><h3>Báo cáo tuần (T2–T6)</h3><p>Tự đồng bộ tin nhắn Discord (45s/lần) và đối chiếu Google Sheet.</p></div></div>' +
+      weeklyReportHtml());
   }
 
   function renderReport() {
     var R = S.reports || {};
-    setHTML('sec-report', '<div class="banner"><div class="grow small muted">Chỉ xem kết quả, không có nút chạy. Chạy test ở mục <a href="#automation">Automation</a>; ma trận Smoke / Hồi quy ở mục <a href="#smoke">Smoke / Hồi quy</a>.</div></div>' + automationSuitesHtml(R, 'report'));
+    setHTML('sec-report',
+      '<div class="cfgx-hub-head" style="margin-bottom:12px">' +
+        '<div><h3>Báo cáo kiểm thử</h3><p>Tổng hợp kết quả Unit, API, Chịu tải, Security và script theo task.</p></div>' +
+        '<div class="cfgx-hub-actions">' +
+          '<a class="btn sm primary" href="#automation">Chạy test (Automation)</a>' +
+          '<a class="btn sm" href="#smoke">Smoke / Hồi quy</a>' +
+        '</div>' +
+      '</div>' + automationSuitesHtml(R, 'report'));
   }
 
   /* ----- auth ----- */
@@ -1897,15 +1904,29 @@
 
     var T = H && H.trello;
     var dCount = ((T && T.report && T.report.discordMessages) || []).length;
-    var summaryKpis = '<div class="kpis">' +
-      kpi('Tin Discord hôm nay', dCount, dCount ? 'xóa nếu bot gửi sai' : 'chưa ghi nhận tin sai', dCount ? 'is-waiting' : '') +
-      kpi('Task có state', tasks.length, closedCount + ' task đã CLOSED/DONE', closedCount ? 'is-waiting' : '') +
-      kpi('Báo cáo tổng hợp', reportRows.length, reportRows.length ? 'từ mục Automation & Quét lỗi' : 'sạch sẽ') +
-      kpi('Script tests/tasks', specs.length, specs.length ? 'giữ lại khi xóa file task' : 'chưa có script') +
-      kpi('Dung lượng reports', st ? (st.storageReportsMb + ' MB') : '-', st ? (st.storageFiles + ' file trên pacx-auth-bot') : 'auth-bot offline') +
-      '</div>' +
-      '<div class="cleanup-lead"><span>Mọi thao tác dọn dữ liệu (bao gồm xóa tin nhắn Discord bot gửi sai, tài khoản test và file task) đều tập trung tại đây. Nút <b>Đóng ngang</b> trên phòng 2D chỉ dừng task, không xóa file.</span><a class="btn sm ghost" href="#tasks">← Quay lại Task &amp; pipeline</a></div>';
-    setHTML('sec-cleanup', summaryKpis + renderDiscordCleanupCard(T) + dbCard + renderCleanupPreviewBox() + taskCard + reportsCard);
+    var cleanTab = _SH.loadStoredTab ? _SH.loadStoredTab('pacx_clean_tab', ['discord', 'accounts', 'files'], 'discord') : 'discord';
+    var cleanNav = _SH.subTabs ? _SH.subTabs([
+      { id: 'discord', label: 'Tin nhắn Discord', badge: dCount },
+      { id: 'accounts', label: 'Tài khoản & Lưu trữ' },
+      { id: 'files', label: 'File Task & Báo cáo', badge: tasks.length + reportRows.length },
+    ], cleanTab, { attr: 'data-clean-tab', ariaLabel: 'Nhóm dọn dẹp', style: 'margin-top:0' }) : '';
+    var summaryHead =
+      '<div class="cfgx-hub-head" style="margin-bottom:10px">' +
+        '<div><h3>Dọn dẹp &amp; Lưu trữ</h3><p>Xóa tin Discord gửi sai, tài khoản test tự động và file tạm (giữ nguyên script <code>tests/tasks</code>).</p></div>' +
+        '<div class="cfgx-hub-actions">' +
+          '<span class="chip">Reports: ' + esc(st ? (st.storageReportsMb + ' MB') : '-') + '</span>' +
+          '<a class="btn sm ghost" href="#tasks">← Task &amp; pipeline</a>' +
+        '</div>' +
+      '</div>';
+    setHTML('sec-cleanup',
+      summaryHead + cleanNav +
+      '<div class="cfgx-pane' + (cleanTab === 'discord' ? ' is-active' : '') + '" data-clean-pane="discord" role="tabpanel">' + renderDiscordCleanupCard(T) + '</div>' +
+      '<div class="cfgx-pane' + (cleanTab === 'accounts' ? ' is-active' : '') + '" data-clean-pane="accounts" role="tabpanel">' + dbCard + renderCleanupPreviewBox() + '</div>' +
+      '<div class="cfgx-pane' + (cleanTab === 'files' ? ' is-active' : '') + '" data-clean-pane="files" role="tabpanel">' + taskCard + reportsCard + '</div>'
+    );
+    if (_SH.bindSubTabs) {
+      _SH.bindSubTabs($('sec-cleanup'), { attr: 'data-clean-tab', paneAttr: 'data-clean-pane', storageKey: 'pacx_clean_tab' });
+    }
   }
 
   function renderAuth() {
