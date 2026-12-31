@@ -386,6 +386,13 @@
   function renderSchedules() {
     var wrap = document.getElementById('cfgSchedules');
     if (!wrap) return;
+    var openFolds: Record<string, boolean> = {};
+    wrap.querySelectorAll('details').forEach(function (d) {
+      if (!d.open) return;
+      var t = d.querySelector('.px-fold-t') || d.querySelector('summary');
+      var k = t ? String(t.textContent || '').trim() : '';
+      if (k) openFolds[k] = true;
+    });
     if (!st.sched) {
       wrap.innerHTML = '<div class="cfgx-hub-head"><div><h3>Lịch chạy tự động (Local &amp; Hosted)</h3><p>Đang tải cấu hình lịch...</p></div></div>';
       return;
@@ -509,6 +516,11 @@
         '</section>' +
       '</div>' +
       '<p class="cfgx-sched-note">Riêng <b>dev-watch-bot</b> (08:00 &amp; 08:30 T2-T4-T6) chạy trên GitHub Actions (<code>.github/workflows/*.yml</code>).</p>';
+    wrap.querySelectorAll('details').forEach(function (d) {
+      var t = d.querySelector('.px-fold-t') || d.querySelector('summary');
+      var k = t ? String(t.textContent || '').trim() : '';
+      if (k && openFolds[k]) d.open = true;
+    });
   }
 
   function onSchedInput(e) {

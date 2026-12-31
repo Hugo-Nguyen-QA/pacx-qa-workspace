@@ -91,7 +91,7 @@
     edit: svg('<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/>'),
   };
   var cache = {};
-  /** Replace innerHTML only when it changed; keeps typed input values and focus across refreshes. */
+  /** Replace innerHTML only when it changed; keeps typed input values, open <details> folds, and focus across refreshes. */
   function setHTML(el, html) {
     if (typeof el === 'string') el = $(el);
     if (!el || cache[el.id] === html) return;
@@ -100,8 +100,23 @@
       if (i.classList && (i.classList.contains('doc-chk') || i.classList.contains('doc-fchk'))) return;
       if (i.type !== 'checkbox') keep[i.id] = i.value; else keep[i.id] = i.checked;
     });
+    var foldKey = function (d) {
+      if (d.id) return '#' + d.id;
+      var t = d.querySelector && (d.querySelector('.px-fold-t') || d.querySelector('summary'));
+      return t ? String(t.textContent || '').trim() : '';
+    };
+    var openFolds = {};
+    el.querySelectorAll('details').forEach(function (d) {
+      if (!d.open) return;
+      var k = foldKey(d);
+      if (k) openFolds[k] = true;
+    });
     el.innerHTML = html; cache[el.id] = html;
     Object.keys(keep).forEach(function (id) { var i = document.getElementById(id); if (!i) return; if (i.type === 'checkbox') i.checked = keep[id]; else if (keep[id] && !i.value) i.value = keep[id]; });
+    el.querySelectorAll('details').forEach(function (d) {
+      var k = foldKey(d);
+      if (k && openFolds[k]) d.open = true;
+    });
     if (focus && document.getElementById(focus)) document.getElementById(focus).focus();
   }
   function toast(text, isErr?) {
