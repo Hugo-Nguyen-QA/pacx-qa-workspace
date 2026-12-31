@@ -488,7 +488,7 @@
     var stepper = _SH.stepper || function () { return ''; };
 
     var refAt = (M && M.generatedAt) || (SM && SM.generatedAt) || (cs && cs.at) || null;
-    h = '<div class="cfgx-hub-head" style="margin-bottom:2px">' +
+    h = '<div class="cfgx-hub-head">' +
       '<div><h3>Hôm nay</h3><p>' + (refAt ? fresh(refAt) + ' · ' : '') +
         (att.allClear ? 'Mọi thứ đang ổn định, không có vướng mắc nào cần bạn.' : (blockItems.length ? blockItems.length + ' chặn · ' : '') + (needItems.length ? needItems.length + ' cần bạn' : '')) +
       '</p></div>' +
@@ -916,7 +916,7 @@
       { id: 'pipeline', label: 'Pipeline 2D & Model AI' },
     ], tasksTab, { attr: 'data-tasks-tab', ariaLabel: 'Nhóm Task & Trello', style: 'margin-top:0' }) : '';
     setHTML('tasksTop',
-      '<div class="cfgx-hub-head" style="margin-bottom:10px">' +
+      '<div class="cfgx-hub-head">' +
         '<div><h3>Task &amp; Trello</h3><p>Gộp toàn bộ tiến độ Task, Gate cần duyệt, bảng thẻ Trello và cấu hình Model AI vào 1 nơi.</p></div>' +
         '<div class="cfgx-hub-actions">' +
           '<a class="btn sm" href="#automation">Chạy script task →</a>' +
@@ -1483,7 +1483,7 @@
       '</div>';
 
     var h =
-      '<div class="cfgx-hub-head" style="margin-bottom:10px">' +
+      '<div class="cfgx-hub-head">' +
         '<div><h3>Staging &amp; Auth 2FA</h3><p>Gộp toàn bộ sức khỏe 4 site Staging (SG, MY, TH, PH), ma trận Smoke/Hồi quy, kho mã 2FA TOTP và thẻ thanh toán test.</p></div>' +
         '<div class="cfgx-hub-actions">' + suiteButtons() + '</div>' +
       '</div>' +
@@ -1507,7 +1507,7 @@
     if (secEl && document.activeElement && secEl.contains(document.activeElement) && /^(INPUT|SELECT)$/.test(document.activeElement.tagName)) return;
     var R = S.reports || {};
     setHTML('sec-automation',
-      '<div class="cfgx-hub-head" style="margin-bottom:10px">' +
+      '<div class="cfgx-hub-head">' +
         '<div><h3>Automation &amp; Báo cáo</h3><p>Chạy test và xem ngay kết quả tại một nơi: Unit, API, Chịu tải, Bảo mật, Script Task và Quét lỗi nhỏ (0 token).</p></div>' +
         '<div class="cfgx-hub-actions">' +
           '<a class="btn sm" href="#config">Quản lý lịch chạy</a>' +
@@ -1762,7 +1762,7 @@
   function renderReport() {
     var R = S.reports || {};
     setHTML('sec-report',
-      '<div class="cfgx-hub-head" style="margin-bottom:12px">' +
+      '<div class="cfgx-hub-head">' +
         '<div><h3>Báo cáo kiểm thử</h3><p>Tổng hợp kết quả Unit, API, Chịu tải, Security và script theo task.</p></div>' +
         '<div class="cfgx-hub-actions">' +
           '<a class="btn sm primary" href="#automation">Chạy test (Automation)</a>' +
@@ -2055,7 +2055,7 @@
       { id: 'files', label: 'File Task & Báo cáo', badge: tasks.length + reportRows.length },
     ], cleanTab, { attr: 'data-clean-tab', ariaLabel: 'Nhóm dọn dẹp', style: 'margin-top:0' }) : '';
     var summaryHead =
-      '<div class="cfgx-hub-head" style="margin-bottom:10px">' +
+      '<div class="cfgx-hub-head">' +
         '<div><h3>Dọn dẹp &amp; Lưu trữ</h3><p>Xóa tin Discord gửi sai, tài khoản test tự động và file tạm (giữ nguyên script <code>tests/tasks</code>).</p></div>' +
         '<div class="cfgx-hub-actions">' +
           '<span class="chip">Reports: ' + esc(st ? (st.storageReportsMb + ' MB') : '-') + '</span>' +
@@ -2191,7 +2191,7 @@
     var ta = S.telemetryAudit;
     if (ta) evPane += fold('Độ phủ dữ liệu theo nguồn (adapter)', tbl(['Nguồn', 'Đường dẫn', 'Trạng thái', 'Độ phủ', 'Chi tiết'], (ta.sources || []).map(function (s) { var c = s.coverage === 'FULL' ? 'PASS' : s.coverage === 'PARTIAL' ? 'WAITING' : 'FAIL'; return '<tr><td><b>' + esc(s.name) + '</b></td><td class="mono">' + esc(s.path) + '</td><td>' + pill(c, s.status) + '</td><td>' + pill(c, s.coverage) + '</td><td>' + esc(s.detail) + (s.missingReason ? '<div class="small" style="color:var(--px-waiting)">' + esc(s.missingReason) + '</div>' : '') + '</td></tr>'; })), { summary: (ta.sources || []).length + ' nguồn' });
     setHTML('sec-events',
-      '<div class="cfgx-hub-head" style="margin-bottom:10px">' +
+      '<div class="cfgx-hub-head">' +
         '<div><h3>Bot &amp; Nhật ký hệ thống</h3><p>Trạng thái trực tiếp của các Bot đồng hành, lịch quét CVE/EOL và dòng thời gian sự kiện.</p></div>' +
         '<div class="cfgx-hub-actions"><a class="btn sm" href="#config">Cấu hình dự án &amp; bot →</a></div>' +
       '</div>' +
