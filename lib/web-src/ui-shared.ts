@@ -148,6 +148,58 @@
       '</details>';
   }
 
+  /** Unified QA-friendly status vocabulary across the entire dashboard. */
+  function qaStatus(raw: any): { tone: string; label: string } {
+    var s = String(raw || '').toUpperCase();
+    if (/^(PASS|OK|DONE|CLOSED|ONLINE|COMPLETED)$/.test(s)) return { tone: 'is-pass', label: 'Đạt' };
+    if (/^(FAIL|FAILED|ERROR|OFFLINE|DISCONNECTED|BLOCK)$/.test(s)) return { tone: 'is-fail', label: 'Chặn' };
+    if (/^(BLOCKED|ENV)$/.test(s)) return { tone: 'is-blocked', label: 'Bị chặn bởi môi trường' };
+    if (/^(WAITING|NEED|REVIEW|GATE|PENDING|WARN)$/.test(s)) return { tone: 'is-waiting', label: 'Cần bạn' };
+    if (/^(RUNNING|QUEUED|WORKING|PROCESSING)$/.test(s)) return { tone: 'is-running', label: 'Đang chạy' };
+    return { tone: 'is-skipped', label: 'Chưa có dữ liệu' };
+  }
+
+  /** Relative freshness pill; highlights stale (> 6h) in amber so QA never trusts old data. */
+  function freshness(iso: any, staleHours = 6): string {
+    if (!iso) return '<span class="px-fresh is-empty">Chưa có dữ liệu</span>';
+    var ms = Date.parse(String(iso));
+    if (!ms) return '';
+    var diffSec = Math.max(0, Math.round((Date.now() - ms) / 1000));
+    var stale = diffSec > staleHours * 3600;
+    var text = diffSec < 60
+      ? diffSec + ' giây trước'
+      : diffSec < 3600
+        ? Math.floor(diffSec / 60) + ' phút trước'
+        : diffSec < 86400
+          ? Math.floor(diffSec / 3600) + ' giờ trước'
+          : Math.floor(diffSec / 86400) + ' ngày trước';
+    return '<span class="px-fresh' + (stale ? ' is-stale' : '') + '" title="' + esc(fmtDateTime(iso)) + '">' +
+      (stale ? 'Dữ liệu cũ · ' : 'Cập nhật ') + esc(text) + '</span>';
+  }
+
+  /** Renders one actionable Attention row: severity badge, conclusion title, impact/cause, and one CTA. */
+  function issueRow(item: any): string {
+    var sev = item.severity === 'block' ? ['is-fail', 'Chặn'] : item.severity === 'need' ? ['is-waiting', 'Cần bạn'] : ['is-skipped', 'Theo dõi'];
+    var meta = [item.impact, item.cause].filter(Boolean).join(' · ');
+    var btn = item.action && item.action.href
+      ? '<a class="btn sm ' + (item.severity === 'block' ? 'danger' : item.severity === 'need' ? 'primary' : 'ghost') + '" href="' + esc(item.action.href) + '">' + esc(item.action.label || 'Xem') + '</a>'
+      : '';
+    return '<div class="att-row ' + sev[0] + '">' +
+      '<span class="px-status ' + sev[0] + '">' + sev[1] + '</span>' +
+      '<div class="att-main"><b>' + esc(item.title) + '</b>' + (meta ? '<small>' + esc(meta) + '</small>' : '') + '</div>' +
+      btn +
+      '</div>';
+  }
+
+  /** Compact pipeline stepper for Task cards. */
+  function stepper(steps: string[], currentIdx: number): string {
+    var list = Array.isArray(steps) && steps.length ? steps : ['Plan', 'Phân tích', 'Test case', 'Sheet', 'Chạy test', 'Review', 'Xong'];
+    return '<div class="px-stepper" aria-label="Tiến độ pipeline">' + list.map(function (name, idx) {
+      var cls = idx < currentIdx ? 'is-done' : idx === currentIdx ? 'is-cur' : '';
+      return '<span class="px-step ' + cls + '"><i></i>' + esc(name) + '</span>';
+    }).join('') + '</div>';
+  }
+
   window.PacxShared = {
     esc: esc,
     clamp: clamp,
@@ -165,5 +217,9 @@
     subTabs: subTabs,
     bindSubTabs: bindSubTabs,
     fold: fold,
+    qaStatus: qaStatus,
+    freshness: freshness,
+    issueRow: issueRow,
+    stepper: stepper,
   };
 })();

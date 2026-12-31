@@ -32,6 +32,8 @@ import {
 } from './adapters.js';
 import { readFirebaseDbStatus, queueFirestoreSync } from './firebase-db.js';
 import { loadUnifiedSchedules, saveUnifiedSchedules, fetchLiveAuthScheduler } from './schedules.js';
+import { buildAttention } from './attention.js';
+import { buildTaskViews } from './task-view.js';
 import { advise, logDecision, readTaskEvidence } from './decide.js';
 import { evaluateAutoGate, shadowStats, DEFAULT_AUTO_GATE } from './auto-gate.js';
 import { readQuestions, pendingAnswers } from './questions.js';
@@ -662,7 +664,7 @@ export function buildState({ HERE: botRoot, RUN: runDir, cfg, listTasks, readPac
     };
   })();
 
-  return {
+  const baseState = {
     generatedAt: new Date(now).toISOString(),
     assetV: ASSET_V, // the page reloads itself when the server was restarted with new scripts
     profile: orchestrator.profileName,
@@ -725,6 +727,11 @@ export function buildState({ HERE: botRoot, RUN: runDir, cfg, listTasks, readPac
     alerts: currentAlerts,
     events: events.slice(0, 120),
     telemetryAudit,
+  };
+  return {
+    ...baseState,
+    attention: buildAttention(baseState, now),
+    taskViews: buildTaskViews(baseState),
   };
 }
 

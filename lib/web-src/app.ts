@@ -462,54 +462,62 @@
       : SM ? esc(ago(SM.generatedAt)) : cs ? 'commit ' + esc(cs.sha) + ' · ' + esc(ago(cs.at)) : 'chưa có kết quả';
     var hs = health();
     var ss = siteStatus(S);
-    // Unified "Vướng mắc hiện tại" card: collects ALL blockers into one scannable spot
-    var issues: Array<{ cls: string; badge: string; text: string; href: string; cta: string }> = [];
-    (S.alerts || []).slice(0, 6).forEach(function (al) {
-      issues.push({ cls: 'FAIL', badge: 'Cảnh báo', text: al.title + (al.text ? ' — ' + al.text : ''), href: '#smoke', cta: 'Kiểm tra →' });
-    });
-    hs.filter(function (x) { return x.cls !== 'is-pass'; }).forEach(function (x) {
-      issues.push({ cls: x.cls === 'is-waiting' ? 'WAITING' : 'OFFLINE', badge: 'Bot', text: x.name + ' (' + x.port + ') · ' + x.text, href: '#' + x.sec, cta: 'Mở →' });
-    });
-    SITES.forEach(function (site) {
-      var x = ss[site];
-      if (x && (x.status === 'FAIL' || x.status === 'BLOCKED')) {
-        issues.push({ cls: x.status, badge: site, text: SITE_NAME[site] + ' · ' + (x.total ? x.pass + '/' + x.total + ' PASS' : x.status), href: '#smoke', cta: 'Xem →' });
-      }
-    });
-    if (P.length) {
-      issues.push({ cls: 'WAITING', badge: 'Chờ duyệt', text: P.length + ' việc đang chờ xử lý: ' + P.slice(0, 2).map(function (p) { return '#' + p.task; }).join(', ') + (P.length > 2 ? '…' : ''), href: '#review', cta: 'Xử lý →' });
-    }
-    var chr = (S && S.companions && S.companions.chrome) || {};
-    if (chr.sandboxedDesktop) {
-      issues.push({ cls: 'WAITING', badge: 'Chrome', text: 'Bot đang chạy trong desktop ẩn (' + chr.sandboxedDesktop + ') — chạy lại start-all-bots.cmd để mở Chrome thật.', href: '#config', cta: 'Cấu hình →' });
-    }
-    h = '';
-    if (issues.length) {
-      h += card(
-        'Vướng mắc hiện tại (' + issues.length + ')',
-        '<div style="display:grid;gap:6px">' + issues.map(function (it) {
-          return '<div style="display:flex;align-items:center;gap:10px;padding:7px 10px;border-radius:var(--px-r-sm);background:var(--px-surface-2);border:1px solid var(--px-line)">' +
-            pill(it.cls, it.badge) +
-            '<span class="small" style="flex:1;min-width:0">' + esc(it.text) + '</span>' +
-            '<a class="btn sm ghost" href="' + it.href + '">' + esc(it.cta) + '</a>' +
-          '</div>';
-        }).join('') + '</div>',
-        { sub: 'Gom toàn bộ cảnh báo, bot lỗi, site FAIL/BLOCKED & việc chờ duyệt về 1 chỗ' }
-      );
+    var att = S.attention || { items: [], counts: { block: 0, need: 0, watch: 0, total: 0 }, allClear: true };
+    var attItems = att.items || [];
+    var blockItems = attItems.filter(function (x) { return x.severity === 'block'; });
+    var needItems = attItems.filter(function (x) { return x.severity === 'need'; });
+    var watchItems = attItems.filter(function (x) { return x.severity === 'watch'; });
+    var fresh = _SH.freshness || function () { return ''; };
+    var issueRow = _SH.issueRow || function (x) { return '<div class="att-row"><b>' + esc(x.title) + '</b></div>'; };
+    var stepper = _SH.stepper || function () { return ''; };
+
+    h = '<div class="cfgx-hub-head" style="margin-bottom:2px">' +
+      '<div><h3>Hôm nay</h3><p>' + fresh(S.generatedAt) + ' · ' +
+        (att.allClear ? 'Mọi thứ đang ổn định, không có vướng mắc nào cần bạn.' : (blockItems.length ? blockItems.length + ' chặn · ' : '') + (needItems.length ? needItems.length + ' cần bạn' : '')) +
+      '</p></div>' +
+      '<div class="cfgx-hub-actions">' +
+        actBtn({ action: 'smoke-quick' }, 'Chạy Smoke 4 site', 'sm primary', '', IC.play) +
+        '<a class="btn sm" href="#config">Lịch tự chạy</a>' +
+      '</div></div>';
+
+    if (blockItems.length || needItems.length) {
+      var attBody = '<div class="att-list">' +
+        (blockItems.length ? '<div class="att-grp">Chặn (' + blockItems.length + ')</div>' + blockItems.map(issueRow).join('') : '') +
+        (needItems.length ? '<div class="att-grp">Cần bạn (' + needItems.length + ')</div>' + needItems.map(issueRow).join('') : '') +
+        '</div>' +
+        (watchItems.length ? '<div style="margin-top:10px">' + fold('Theo dõi thêm (' + watchItems.length + ')', '<div class="att-list">' + watchItems.map(issueRow).join('') + '</div>', { summary: 'không khẩn cấp' }) + '</div>' : '');
+      h += card('Việc cần xử lý ngay (' + (blockItems.length + needItems.length) + ')', attBody);
     } else {
-      h += '<div class="banner" style="background:var(--px-pass-bg);border-color:color-mix(in srgb, var(--px-pass) 35%, var(--px-line))"><div class="grow small" style="color:var(--px-pass)"><b>Hệ thống ổn định</b> — không có bot lỗi, site FAIL hay việc chờ duyệt.</div></div>';
+      h += '<div class="banner" style="background:var(--px-pass-bg);border-color:color-mix(in srgb, var(--px-pass) 35%, var(--px-line))"><div class="grow small" style="color:var(--px-pass)"><b>Không có vướng mắc nào cần bạn.</b> Các bot và môi trường kiểm thử đang ổn định.</div></div>' +
+        (watchItems.length ? fold('Theo dõi thêm (' + watchItems.length + ')', '<div class="att-list">' + watchItems.map(issueRow).join('') + '</div>', { summary: 'không khẩn cấp' }) : '');
     }
+
     h += '<div class="kpis">' +
-      kpi('Cần bạn xử lý', P.length, P.length ? 'bấm để xem & duyệt' : 'chưa có việc chờ', P.length ? 'is-waiting' : 'is-pass', '#review') +
-      kpi('Task đang mở', openTasks, 'bấm để xem danh sách', '', '#tasks') +
-      kpi('Smoke & Hồi quy', sr ? sr.overall || '-' : 'chưa có', sr ? esc(ago(M ? M.generatedAt : (SM ? SM.generatedAt : cs.at))) : 'bấm Automation để chạy', sr ? statusClass(srVerdict) : '', '#smoke') +
+      kpi('Cần bạn xử lý', blockItems.length + needItems.length, (blockItems.length + needItems.length) ? (blockItems.length + ' chặn · ' + needItems.length + ' cần duyệt') : 'không có việc chờ', blockItems.length ? 'is-fail' : (needItems.length ? 'is-waiting' : 'is-pass'), '#review') +
+      kpi('Task đang mở', openTasks, (S.taskViews || []).length + ' task theo dõi', '', '#tasks') +
+      kpi('Smoke & Hồi quy', sr ? sr.overall || '-' : 'chưa có', sr ? esc(ago(M ? M.generatedAt : (SM ? SM.generatedAt : cs.at))) : 'bấm chạy Smoke', sr ? statusClass(srVerdict) : '', '#smoke') +
       '</div>';
-    var healthHtml = '<div class="health">' + hs.map(function (x) { return '<a class="hcard" href="#' + x.sec + '"><i class="dot ' + x.cls + '"></i><span><b>' + esc(x.name) + '</b><small>' + esc(x.cls === 'is-pass' ? 'đang hoạt động' : x.text) + '</small></span>' + pill(x.cls === 'is-pass' ? 'ONLINE' : x.cls === 'is-waiting' ? 'WAITING' : 'OFFLINE', x.cls === 'is-pass' ? 'Ổn' : 'Lỗi') + '</a>'; }).join('') + '</div>';
+
+    var activeTaskViews = (S.taskViews || []).filter(function (tv) { return tv.bucket !== 'done'; }).slice(0, 4);
+    var taskSnapHtml = activeTaskViews.length
+      ? '<div class="tv-list">' + activeTaskViews.map(function (tv) {
+          var toneCls = tv.tone === 'block' ? 'FAIL' : tv.tone === 'env' ? 'BLOCKED' : tv.tone === 'need' ? 'WAITING' : tv.tone === 'pass' ? 'PASS' : 'RUNNING';
+          return '<div class="tv-card" style="padding:10px 12px"><div class="tv-top"><b>#' + esc(tv.id) + '</b><span style="flex:1;min-width:140px">' + esc(tv.title) + '</span>' + pill(toneCls, tv.statusLabel) + '</div>' +
+            stepper(tv.steps, tv.stepIndex) +
+            '<div class="tv-meta"><span>' + esc(tv.site) + '</span><span>' + esc(tv.summary) + '</span><span class="grow"></span>' + (tv.nextAction ? '<a class="btn sm ghost" href="' + esc(tv.nextAction.href) + '"' + (/^https?:/.test(tv.nextAction.href) ? ' target="_blank" rel="noopener"' : '') + '>' + esc(tv.nextAction.label) + ' →</a>' : '') + '</div></div>';
+        }).join('') + '</div>'
+      : '<div class="empty">Chưa có task nào đang chạy.</div>';
+
     var sitesHtml = '<div class="sites">' + SITES.map(function (site) {
       var x = ss[site];
       return '<a class="site ' + statusClass(x.status) + '" href="#smoke" style="color:inherit;text-decoration:none"><h3>' + site + (x.status ? pill(x.status) : '<span class="chip">chưa chạy</span>') + '</h3><div class="muted">' + esc(SITE_NAME[site]) + (x.total ? ' · ' + x.pass + '/' + x.total + ' đạt' : '') + '</div></a>';
-    }).join('') + '</div>';
-    h += '<div class="grid grid-2">' + card('Bot có đang chạy?', healthHtml) + card('4 site kiểm thử', sitesHtml, { sub: M ? 'cập nhật ' + esc(ago(M.generatedAt)) : '' }) + '</div>';
+    }).join('') + '</div>' +
+      '<div class="sep"></div><div class="health">' + hs.map(function (x) { return '<a class="hcard" href="#' + x.sec + '"><i class="dot ' + x.cls + '"></i><span><b>' + esc(x.name) + '</b><small>' + esc(x.cls === 'is-pass' ? 'đang hoạt động' : x.text) + '</small></span>' + pill(x.cls === 'is-pass' ? 'ONLINE' : x.cls === 'is-waiting' ? 'WAITING' : 'OFFLINE', x.cls === 'is-pass' ? 'Ổn' : 'Lỗi') + '</a>'; }).join('') + '</div>';
+
+    h += '<div class="grid grid-2">' +
+      card('Task đang làm', taskSnapHtml, { actions: '<a class="btn sm" href="#tasks">Tất cả task →</a>' }) +
+      card('Staging & 3 Bot', sitesHtml, { sub: M ? fresh(M.generatedAt) : '', actions: '<a class="btn sm" href="#smoke">Chi tiết →</a>' }) +
+      '</div>';
     h += '<div class="cfgx-sched-note" style="display:flex;flex-wrap:wrap;gap:8px 18px;align-items:center">' +
       '<b>Nên dùng tab nào?</b>' +
       '<span><a href="#automation"><b>Automation</b></a>: bấm chạy test</span>' +
@@ -850,15 +858,47 @@
       kpi('Chi phí TB / task', '$' + (ts.avgCostUsd || 0).toFixed(2), 'tổng $' + (ts.totalCostUsd || 0).toFixed(2) + ' (' + (ts.totalTasks || 0) + ' task)') +
       kpi('Tổng token tích lũy', ((ts.totalTokens || 0) / 1e6).toFixed(2) + 'M', 'đã bật cache-reuse & budget cap') +
       '</div><div class="chips">' + (ts.activeFeatures || []).map(function (f) { return '<span class="chip is-ok">' + esc(f) + '</span>'; }).join('') + '</div>';
+    var tViews = S.taskViews || [];
+    var stepperFn = _SH.stepper || function () { return ''; };
+    var freshFn = _SH.freshness || function () { return ''; };
+    var tvBucket = _SH.loadStoredTab ? _SH.loadStoredTab('pacx_tv_bucket', ['all', 'need', 'running', 'fail', 'done'], 'all') : 'all';
+    var tvFiltered = tvBucket === 'all' ? tViews : tViews.filter(function (x) { return x.bucket === tvBucket; });
+    var tvTabs = _SH.subTabs ? _SH.subTabs([
+      { id: 'all', label: 'Tất cả', badge: tViews.length },
+      { id: 'need', label: 'Cần bạn', badge: tViews.filter(function (x) { return x.bucket === 'need'; }).length },
+      { id: 'running', label: 'Đang chạy', badge: tViews.filter(function (x) { return x.bucket === 'running'; }).length },
+      { id: 'fail', label: 'Có lỗi', badge: tViews.filter(function (x) { return x.bucket === 'fail'; }).length },
+      { id: 'done', label: 'Xong / UAT', badge: tViews.filter(function (x) { return x.bucket === 'done'; }).length },
+    ], tvBucket, { attr: 'data-tv-bucket', ariaLabel: 'Lọc task', style: 'margin:0 0 10px' }) : '';
+    var tvHtml = tvTabs + (tvFiltered.length
+      ? '<div class="tv-list">' + tvFiltered.slice(0, 25).map(function (tv) {
+          var toneCls = tv.tone === 'block' ? 'FAIL' : tv.tone === 'env' ? 'BLOCKED' : tv.tone === 'need' ? 'WAITING' : tv.tone === 'pass' ? 'PASS' : 'RUNNING';
+          return '<div class="tv-card"><div class="tv-top"><b>#' + esc(tv.id) + '</b><span style="flex:1;min-width:180px">' + esc(tv.title) + '</span>' + (tv.trelloList ? '<span class="chip">' + esc(tv.trelloList) + '</span>' : '') + pill(toneCls, tv.statusLabel) + '</div>' +
+            stepperFn(tv.steps, tv.stepIndex) +
+            '<div class="tv-meta"><span>Site: <b>' + esc(tv.site) + '</b></span><span>' + esc(tv.summary) + '</span>' + freshFn(tv.updatedAt) + '<span class="grow"></span>' + (tv.nextAction ? '<a class="btn sm ' + (tv.bucket === 'need' ? 'primary' : 'ghost') + '" href="' + esc(tv.nextAction.href) + '"' + (/^https?:/.test(tv.nextAction.href) ? ' target="_blank" rel="noopener"' : '') + '>' + esc(tv.nextAction.label) + ' →</a>' : '') + '</div></div>';
+        }).join('') + '</div>'
+      : '<div class="empty">Không có task nào trong nhóm này.</div>');
+
     var aiCardHtml = routingSavedHtml || card('Phân công Model AI theo Module / Bước', aiRoutingHtml(), { id: 'aiRoutingCard', sub: 'Profile ' + esc(S.aiConfig && S.aiConfig.profile || '-') });
     setHTML('tasksExtra', '<div class="grid">' +
-      card('Tất cả task trong bot state', tHtml) +
+      card('Danh sách Task thống nhất (Trello + QA Bot)', tvHtml, { sub: 'Mỗi card một dòng · tiến độ pipeline & việc tiếp theo' }) +
       '<div style="display:grid;gap:10px">' +
+        fold('Bảng trạng thái bot state chi tiết', tHtml, { summary: tasks.length + ' task' }) +
         fold('Phân công Model AI theo Module / Bước', aiCardHtml, { summary: 'Profile ' + (S.aiConfig && S.aiConfig.profile || '-') }) +
         fold('Hiệu năng & Tối ưu Token', tsHtml, { summary: (ts.zeroTokenPct || 0) + '% 0-token · $' + (ts.totalCostUsd || 0).toFixed(2) }) +
         fold('Workflow · Sub agent · Slot · Chất lượng test case', '<div class="grid">' + card('Workflow (pipeline 10 bước)', wfHtml) + card('Sub agent đang làm việc', runHtml) + card('Slot dùng chung và phiên làm việc', slots) + card('Chất lượng bộ test case', qualityHtml()) + '</div>', { summary: (S.workflows || []).length + ' workflow · ' + (S.running || []).length + ' job' }) +
         fold('Nhật ký gần nhất (logs/bot.log)', '<pre class="mono" style="margin:0;white-space:pre-wrap;max-height:380px;overflow:auto;font-size:12px">' + esc((S.logTail || []).join('\n')) + '</pre>', { summary: (S.logTail || []).length + ' dòng' }) +
       '</div></div>');
+    var teEl = $('tasksExtra');
+    if (teEl && !(teEl as any).__tvBound) {
+      (teEl as any).__tvBound = true;
+      teEl.addEventListener('click', function (ev) {
+        var b = ev.target && ev.target.closest && ev.target.closest('[data-tv-bucket]');
+        if (!b) return;
+        if (_SH.saveStoredTab) _SH.saveStoredTab('pacx_tv_bucket', b.getAttribute('data-tv-bucket'));
+        renderTasks();
+      });
+    }
   }
 
   /* ----- test-case quality (GET /api/quality?id=..) ----- */
