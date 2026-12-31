@@ -24,7 +24,7 @@
   })();
   var rad = function (x) { return x * Math.PI / 180; };
   var deg = function (x) { return x * 180 / Math.PI; };
-  var clamp = function (x, a, b) { return Math.min(b, Math.max(a, x)); };
+  var clamp = (window.PacxShared && window.PacxShared.clamp) || function (x, a, b) { return Math.min(b, Math.max(a, x)); };
 
   /* NOAA: Julian century + the sun's declination and equation of time for a UTC instant */
   function sunCore(ms) {

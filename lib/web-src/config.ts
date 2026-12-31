@@ -7,22 +7,21 @@
 (function () {
   'use strict';
   var root = function () { return document.getElementById('cfgRoot'); };
-  var esc = function (s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); };
+  var _SH = window.PacxShared || {};
+  var esc = _SH.esc || function (s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); };
   var ID = /^[a-z0-9][a-z0-9-]{0,40}$/;
   var PROPS = [['desk', 'Bàn làm việc + tủ máy'], ['vault', 'Két sắt (bảo mật)'], ['board', 'Bảng Trello'], ['rack', 'Tủ máy chủ + ăng-ten']];
   var BUILTIN = { self: 'Bot điều phối', auth: 'Có sẵn', trello: 'Có sẵn', devwatch: 'Có sẵn' };
   var PALETTE = ['#14b8a6', '#f97316', '#8b5cf6', '#ec4899', '#0ea5e9', '#84cc16', '#eab308', '#ef4444'];
-  function loadTab() {
-    try { var v = sessionStorage.getItem('pacx_cfg_tab'); return (v === 'schedules' || v === 'projects' || v === 'integrations' || v === 'logs') ? v : 'schedules'; } catch (e) { return 'schedules'; }
-  }
-  function saveTab(v) { try { sessionStorage.setItem('pacx_cfg_tab', v); } catch (e) {} }
+  var loadTab = function () { return _SH.loadStoredTab ? _SH.loadStoredTab('pacx_cfg_tab', ['schedules', 'projects', 'integrations', 'logs'], 'schedules') : 'schedules'; };
+  var saveTab = function (v) { if (_SH.saveStoredTab) _SH.saveStoredTab('pacx_cfg_tab', v); };
   var st: Record<string, any> = { tab: loadTab(), me: null, model: null, saved: null, savedIds: { projects: {}, bots: {} }, intg: null, intgSaved: null, intgMeta: null, intgEdit: null, intgTest: {}, intgBusy: false, sched: null, schedSaved: null, schedAuth: null, schedBusy: false, schedMsg: null, dbShowPw: {}, pmEditKey: false, authSt: null, vaultForm: { pin: '' }, msg: null, log: [], busy: false, edit: null, pw: false, showPw: false, probe: {}, loginErr: '', tried: false };
 
   /* ---------- server ---------- */
-  function api(path, body?) {
+  var api = _SH.api || function (path, body?) {
     var opt = body === undefined ? { headers: { accept: 'application/json' } } : { method: 'POST', headers: { 'content-type': 'application/json', 'x-pacx-dash': '1' }, body: JSON.stringify(body) };
     return fetch(path, opt).then(function (r) { return r.json().catch(function () { return { ok: false, error: 'HTTP ' + r.status }; }).then(function (j) { j.status = r.status; return j; }); });
-  }
+  };
   function load() {
     return api('/api/admin/me').then(function (me) {
       st.me = me;
@@ -185,15 +184,17 @@
       { id: 'integrations', label: 'Kết nối & Vault', dirty: intgDirty(), ico: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.07 0l2.83-2.83a5 5 0 0 0-7.07-7.07L11 4.93"/><path d="M14 11a5 5 0 0 0-7.07 0L4.1 13.83a5 5 0 1 0 7.07 7.07L13 19.07"/></svg>' },
       { id: 'logs', label: 'Nhật ký', badge: st.log.length || 0, ico: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h16M4 12h16M4 18h10"/></svg>' },
     ];
-    nav.innerHTML = items.map(function (it) {
-      var active = cur === it.id;
-      return '<button type="button" role="tab" aria-selected="' + active + '" class="cfgx-tab' + (active ? ' is-active' : '') + '" data-act="cfg-tab" data-tab="' + it.id + '">' +
-        '<span class="cfgx-tab-ico" aria-hidden="true">' + it.ico + '</span>' +
-        '<span>' + esc(it.label) + '</span>' +
-        (it.dirty ? '<span class="cfgx-tab-dot" title="Có thay đổi chưa lưu"></span>' : '') +
-        (typeof it.badge === 'number' && it.badge > 0 ? '<span class="cfgx-tab-badge">' + it.badge + '</span>' : '') +
-        '</button>';
-    }).join('');
+    nav.innerHTML = _SH.subTabs
+      ? _SH.subTabs(items, cur, { attr: 'data-act="cfg-tab" data-tab', ariaLabel: 'Nhóm cấu hình' }).replace(/^<nav[^>]*>|<\/nav>$/g, '')
+      : items.map(function (it) {
+          var active = cur === it.id;
+          return '<button type="button" role="tab" aria-selected="' + active + '" class="cfgx-tab' + (active ? ' is-active' : '') + '" data-act="cfg-tab" data-tab="' + it.id + '">' +
+            '<span class="cfgx-tab-ico" aria-hidden="true">' + it.ico + '</span>' +
+            '<span>' + esc(it.label) + '</span>' +
+            (it.dirty ? '<span class="cfgx-tab-dot" title="Có thay đổi chưa lưu"></span>' : '') +
+            (typeof it.badge === 'number' && it.badge > 0 ? '<span class="cfgx-tab-badge">' + it.badge + '</span>' : '') +
+            '</button>';
+        }).join('');
   }
 
   function switchTab(id) {
@@ -395,10 +396,10 @@
     var nextAuth = authMeta.status && authMeta.status.nextRunAt
       ? new Date(authMeta.status.nextRunAt).toLocaleString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh', hour: '2-digit', minute: '2-digit', day: '2-digit', month: '2-digit' })
       : '—';
-    var DAY_LABELS = [[1, 'T2'], [2, 'T3'], [3, 'T4'], [4, 'T5'], [5, 'T6'], [6, 'T7'], [0, 'CN']];
     function dayPills(scope, arr) {
+      if (_SH.dayPills) return _SH.dayPills('data-sched-day', scope, arr);
       var list = Array.isArray(arr) ? arr : [];
-      return '<div class="cfgx-daypills">' + DAY_LABELS.map(function (d) {
+      return '<div class="cfgx-daypills">' + (_SH.DAY_LABELS || [[1, 'T2'], [2, 'T3'], [3, 'T4'], [4, 'T5'], [5, 'T6'], [6, 'T7'], [0, 'CN']]).map(function (d) {
         return '<label class="cfgx-daypill"><input type="checkbox" data-sched-day="' + scope + '" value="' + d[0] + '"' + (list.indexOf(d[0]) >= 0 ? ' checked' : '') + '>' + d[1] + '</label>';
       }).join('') + '</div>';
     }
@@ -421,10 +422,14 @@
       ? '<div class="cfgx-test-msg ' + (st.schedMsg.ok ? 'is-ok' : 'is-bad') + '">' + esc(st.schedMsg.text) + '</div>'
       : '';
 
+    var dayName = { 1: 'T2', 2: 'T3', 3: 'T4', 4: 'T5', 5: 'T6', 6: 'T7', 0: 'CN' };
+    var fmtDays = function (arr) { return (Array.isArray(arr) && arr.length) ? arr.map(function (d) { return dayName[d] || d; }).join(', ') : '—'; };
+    var fold = _SH.fold || function (title, body) { return '<details class="px-fold"><summary class="px-fold-sum"><b>' + esc(title) + '</b></summary><div class="px-fold-body">' + body + '</div></details>'; };
+
     wrap.innerHTML =
       '<div class="cfgx-hub-head">' +
         '<div><h3>Lịch chạy tự động (Local &amp; Hosted)</h3>' +
-        '<p>' + activeCount + '/5 luồng đang bật · Tự lưu cục bộ &amp; đồng bộ Cloud Firestore (<code>qa_config/*</code>) để giữ nguyên khi restart hoặc host mới.</p></div>' +
+        '<p>' + activeCount + '/5 luồng đang bật · Đồng bộ cục bộ &amp; Firestore (<code>qa_config/*</code>).</p></div>' +
         '<div class="cfgx-hub-actions">' +
           '<span class="cfgx-state ' + (sDirty ? 'is-warn' : 'is-ok') + '">' + (sDirty ? 'Chưa lưu lịch' : 'Đã đồng bộ') + '</span>' +
           '<button type="button" class="btn sm" data-act="revert-sched"' + (sDirty ? '' : ' disabled') + '>Hoàn tác</button>' +
@@ -434,62 +439,76 @@
       msgHtml +
       '<div class="cfgx-sched-grid">' +
         '<section class="cfgx-sched-card" style="--sc:#0ea5e9">' +
-          '<div class="cfgx-sched-ch"><div><b>Login / Đăng ký / Mua hàng</b><small>pacx-auth-bot (:3888) · tự bỏ qua nếu mất VPN</small></div>' + authBadge + '</div>' +
+          '<div class="cfgx-sched-ch"><div><b>Login / Đăng ký / Mua hàng</b><small>pacx-auth-bot (:3888)</small></div>' + authBadge + '</div>' +
+          '<div class="cfgx-sched-summary"><span>Chế độ:</span> <code>' + esc(a.mode) + '</code> · <code>' + esc((a.times || ['10:00']).join(', ')) + '</code> · <span>' + esc(fmtDays(a.days)) + '</span></div>' +
           '<div class="cfgx-sw-grid"><label class="cfgx-sw-pill"><input type="checkbox" data-sched="authScheduler.enabled"' + (a.enabled ? ' checked' : '') + '>Bật lịch tự động</label></div>' +
-          '<div class="cfgx-fields-grid">' +
-            '<div class="cfgx-f"><label>Chế độ chạy</label><select data-sched="authScheduler.mode">' +
-              '<option value="core"' + (a.mode === 'core' ? ' selected' : '') + '>core (đầy đủ 4 site)</option>' +
-              '<option value="all"' + (a.mode === 'all' ? ' selected' : '') + '>all (6 luồng chính)</option>' +
-              '<option value="smoke"' + (a.mode === 'smoke' ? ' selected' : '') + '>smoke (nhanh, an toàn)</option></select></div>' +
-            '<div class="cfgx-f"><label>Giờ chạy (GMT+7)</label><input type="text" data-sched="authScheduler.times" value="' + esc((a.times || ['10:00']).join(', ')) + '" placeholder="10:00, 14:30"></div>' +
-          '</div>' +
-          '<div class="cfgx-f"><label>Ngày chạy trong tuần</label>' + dayPills('authScheduler', a.days) + '</div>' +
+          fold('Chỉnh giờ, chế độ & ngày chạy',
+            '<div class="cfgx-fields-grid">' +
+              '<div class="cfgx-f"><label>Chế độ chạy</label><select data-sched="authScheduler.mode">' +
+                '<option value="core"' + (a.mode === 'core' ? ' selected' : '') + '>core (đầy đủ 4 site)</option>' +
+                '<option value="all"' + (a.mode === 'all' ? ' selected' : '') + '>all (6 luồng chính)</option>' +
+                '<option value="smoke"' + (a.mode === 'smoke' ? ' selected' : '') + '>smoke (nhanh, an toàn)</option></select></div>' +
+              '<div class="cfgx-f"><label>Giờ chạy (GMT+7)</label><input type="text" data-sched="authScheduler.times" value="' + esc((a.times || ['10:00']).join(', ')) + '" placeholder="10:00, 14:30"></div>' +
+            '</div>' +
+            '<div class="cfgx-f"><label>Ngày chạy trong tuần</label>' + dayPills('authScheduler', a.days) + '</div>'
+          ) +
         '</section>' +
 
         '<section class="cfgx-sched-card" style="--sc:#10b981">' +
-          '<div class="cfgx-sched-ch"><div><b>Automation Suites 0-token</b><small>Unit · API · Security · Performance (Staging)</small></div>' + pillSpan(au.enabled ? 'is-on' : 'is-off', au.enabled ? 'Đang bật' : 'Đang tắt') + '</div>' +
+          '<div class="cfgx-sched-ch"><div><b>Automation Suites 0-token</b><small>Unit · API · Security · Performance</small></div>' + pillSpan(au.enabled ? 'is-on' : 'is-off', au.enabled ? 'Đang bật' : 'Đang tắt') + '</div>' +
+          '<div class="cfgx-sched-summary"><span>Site:</span> <code>' + esc(au.site) + '</code> · <code>' + esc(au.intervalMinutes) + 'p</code> · <span>' + esc(au.startHour + 'h–' + au.endHour + 'h') + '</span> · <span>' + esc((au.suites || []).join(', ')) + '</span></div>' +
           '<div class="cfgx-sw-grid"><label class="cfgx-sw-pill"><input type="checkbox" data-sched="automation.enabled"' + (au.enabled ? ' checked' : '') + '>Bật chạy định kỳ</label></div>' +
-          '<div class="cfgx-fields-grid">' +
-            '<div class="cfgx-f"><label>Site</label><select data-sched="automation.site">' + ['SG', 'MY', 'TH', 'PH', 'ALL'].map(function (s) { return '<option value="' + s + '"' + (au.site === s ? ' selected' : '') + '>' + s + '</option>'; }).join('') + '</select></div>' +
-            '<div class="cfgx-f"><label>Chu kỳ (phút)</label><input type="number" min="15" max="1440" data-sched="automation.intervalMinutes" value="' + esc(au.intervalMinutes) + '"></div>' +
-            '<div class="cfgx-f"><label>Từ giờ</label><input type="number" min="0" max="23" data-sched="automation.startHour" value="' + esc(au.startHour) + '"></div>' +
-            '<div class="cfgx-f"><label>Đến giờ</label><input type="number" min="1" max="24" data-sched="automation.endHour" value="' + esc(au.endHour) + '"></div>' +
-          '</div>' +
-          '<div class="cfgx-f"><label>Suites</label>' + suitePills(au.suites) + '</div>' +
-          '<div class="cfgx-f"><label>Ngày chạy</label>' + dayPills('automation', au.days) + '</div>' +
+          fold('Chỉnh site, chu kỳ & suites',
+            '<div class="cfgx-fields-grid">' +
+              '<div class="cfgx-f"><label>Site</label><select data-sched="automation.site">' + ['SG', 'MY', 'TH', 'PH', 'ALL'].map(function (s) { return '<option value="' + s + '"' + (au.site === s ? ' selected' : '') + '>' + s + '</option>'; }).join('') + '</select></div>' +
+              '<div class="cfgx-f"><label>Chu kỳ (phút)</label><input type="number" min="15" max="1440" data-sched="automation.intervalMinutes" value="' + esc(au.intervalMinutes) + '"></div>' +
+              '<div class="cfgx-f"><label>Từ giờ</label><input type="number" min="0" max="23" data-sched="automation.startHour" value="' + esc(au.startHour) + '"></div>' +
+              '<div class="cfgx-f"><label>Đến giờ</label><input type="number" min="1" max="24" data-sched="automation.endHour" value="' + esc(au.endHour) + '"></div>' +
+            '</div>' +
+            '<div class="cfgx-f"><label>Suites</label>' + suitePills(au.suites) + '</div>' +
+            '<div class="cfgx-f"><label>Ngày chạy</label>' + dayPills('automation', au.days) + '</div>'
+          ) +
         '</section>' +
 
         '<section class="cfgx-sched-card" style="--sc:#f59e0b">' +
-          '<div class="cfgx-sched-ch"><div><b>Watch điều phối Task &amp; Retest</b><small>Tự quét task dang dở &amp; case Ready for Retest</small></div>' + pillSpan(w.taskOrchestration ? 'is-on' : 'is-off', w.taskOrchestration ? 'Đang bật' : 'Đang tắt') + '</div>' +
+          '<div class="cfgx-sched-ch"><div><b>Watch điều phối Task &amp; Retest</b><small>Tự quét task &amp; Ready for Retest</small></div>' + pillSpan(w.taskOrchestration ? 'is-on' : 'is-off', w.taskOrchestration ? 'Đang bật' : 'Đang tắt') + '</div>' +
+          '<div class="cfgx-sched-summary"><span>Chu kỳ:</span> <code>' + esc(w.intervalMinutes) + 'p</code> · <span>' + esc(w.startHour + 'h–' + w.endHour + 'h') + '</span> · <span>' + esc(fmtDays(w.days)) + '</span> · <span>AI: ' + (w.autoResumeAi ? 'ON' : 'OFF') + '</span></div>' +
           '<div class="cfgx-sw-grid">' +
-            '<label class="cfgx-sw-pill"><input type="checkbox" data-sched="watch.taskOrchestration"' + (w.taskOrchestration ? ' checked' : '') + '>Bật điều phối Watch</label>' +
-            '<label class="cfgx-sw-pill"><input type="checkbox" data-sched="watch.autoResumeAi"' + (w.autoResumeAi ? ' checked' : '') + '>Tự chạy AI tiếp</label>' +
-            '<label class="cfgx-sw-pill"><input type="checkbox" data-sched="watch.autoRetestAi"' + (w.autoRetestAi ? ' checked' : '') + '>Tự Retest bằng AI</label>' +
-            '<label class="cfgx-sw-pill"><input type="checkbox" data-sched="watch.allowInProgressTasks"' + (w.allowInProgressTasks ? ' checked' : '') + '>Quét In Progress</label>' +
+            '<label class="cfgx-sw-pill"><input type="checkbox" data-sched="watch.taskOrchestration"' + (w.taskOrchestration ? ' checked' : '') + '>Bật Watch</label>' +
+            '<label class="cfgx-sw-pill"><input type="checkbox" data-sched="watch.autoResumeAi"' + (w.autoResumeAi ? ' checked' : '') + '>Auto AI</label>' +
           '</div>' +
-          '<div class="cfgx-fields-grid">' +
-            '<div class="cfgx-f"><label>Chu kỳ (phút)</label><input type="number" min="5" max="1440" data-sched="watch.intervalMinutes" value="' + esc(w.intervalMinutes) + '"></div>' +
-            '<div class="cfgx-f"><label>Từ giờ</label><input type="number" min="0" max="23" data-sched="watch.startHour" value="' + esc(w.startHour) + '"></div>' +
-            '<div class="cfgx-f"><label>Đến giờ</label><input type="number" min="1" max="24" data-sched="watch.endHour" value="' + esc(w.endHour) + '"></div>' +
-          '</div>' +
-          '<div class="cfgx-f"><label>Ngày chạy</label>' + dayPills('watch', w.days) + '</div>' +
+          fold('Chỉnh tùy chọn nâng cao & khung giờ',
+            '<div class="cfgx-sw-grid">' +
+              '<label class="cfgx-sw-pill"><input type="checkbox" data-sched="watch.autoRetestAi"' + (w.autoRetestAi ? ' checked' : '') + '>Tự Retest AI</label>' +
+              '<label class="cfgx-sw-pill"><input type="checkbox" data-sched="watch.allowInProgressTasks"' + (w.allowInProgressTasks ? ' checked' : '') + '>Quét In Progress</label>' +
+            '</div>' +
+            '<div class="cfgx-fields-grid">' +
+              '<div class="cfgx-f"><label>Chu kỳ (phút)</label><input type="number" min="5" max="1440" data-sched="watch.intervalMinutes" value="' + esc(w.intervalMinutes) + '"></div>' +
+              '<div class="cfgx-f"><label>Từ giờ</label><input type="number" min="0" max="23" data-sched="watch.startHour" value="' + esc(w.startHour) + '"></div>' +
+              '<div class="cfgx-f"><label>Đến giờ</label><input type="number" min="1" max="24" data-sched="watch.endHour" value="' + esc(w.endHour) + '"></div>' +
+            '</div>' +
+            '<div class="cfgx-f"><label>Ngày chạy</label>' + dayPills('watch', w.days) + '</div>'
+          ) +
         '</section>' +
 
         '<section class="cfgx-sched-card" style="--sc:#8b5cf6">' +
-          '<div class="cfgx-sched-ch"><div><b>Backup &amp; Weekly QA Report</b><small>Sao lưu git pacx-bot-data &amp; tổng hợp báo cáo Thứ 6</small></div>' + pillSpan((bk.enabled || wr.enabled) ? 'is-on' : 'is-off', (bk.enabled ? 'Backup ON' : 'Backup OFF') + ' · ' + (wr.enabled ? 'Report ON' : 'Report OFF')) + '</div>' +
+          '<div class="cfgx-sched-ch"><div><b>Backup &amp; Weekly QA Report</b><small>Sao lưu git &amp; báo cáo Thứ 6</small></div>' + pillSpan((bk.enabled || wr.enabled) ? 'is-on' : 'is-off', (bk.enabled ? 'Backup ON' : 'Backup OFF') + ' · ' + (wr.enabled ? 'Report ON' : 'Report OFF')) + '</div>' +
+          '<div class="cfgx-sched-summary"><span>Backup:</span> <code>' + esc(bk.intervalHours) + 'h / ' + esc(bk.hour) + ':00</code> · <span>Report T6:</span> <code>' + esc(wr.fridayHour) + ':00</code></div>' +
           '<div class="cfgx-sw-grid">' +
-            '<label class="cfgx-sw-pill"><input type="checkbox" data-sched="backup.enabled"' + (bk.enabled ? ' checked' : '') + '>Bật Backup Git</label>' +
-            '<label class="cfgx-sw-pill"><input type="checkbox" data-sched="weeklyReport.enabled"' + (wr.enabled ? ' checked' : '') + '>Bật Weekly Report</label>' +
+            '<label class="cfgx-sw-pill"><input type="checkbox" data-sched="backup.enabled"' + (bk.enabled ? ' checked' : '') + '>Backup Git</label>' +
+            '<label class="cfgx-sw-pill"><input type="checkbox" data-sched="weeklyReport.enabled"' + (wr.enabled ? ' checked' : '') + '>Weekly Report</label>' +
           '</div>' +
-          '<div class="cfgx-fields-grid">' +
-            '<div class="cfgx-f"><label>Backup mỗi (giờ)</label><input type="number" min="1" max="168" data-sched="backup.intervalHours" value="' + esc(bk.intervalHours) + '"></div>' +
-            '<div class="cfgx-f"><label>Giờ backup đêm</label><input type="number" min="0" max="23" data-sched="backup.hour" value="' + esc(bk.hour) + '"></div>' +
-            '<div class="cfgx-f"><label>Chốt Thứ 6 (giờ)</label><input type="number" min="0" max="23" data-sched="weeklyReport.fridayHour" value="' + esc(wr.fridayHour) + '"></div>' +
-            '<div class="cfgx-f"><label>Sync report (phút)</label><input type="number" min="5" max="1440" data-sched="weeklyReport.updateIntervalMinutes" value="' + esc(wr.updateIntervalMinutes) + '"></div>' +
-          '</div>' +
+          fold('Chỉnh chu kỳ & giờ chốt',
+            '<div class="cfgx-fields-grid">' +
+              '<div class="cfgx-f"><label>Backup mỗi (giờ)</label><input type="number" min="1" max="168" data-sched="backup.intervalHours" value="' + esc(bk.intervalHours) + '"></div>' +
+              '<div class="cfgx-f"><label>Giờ backup đêm</label><input type="number" min="0" max="23" data-sched="backup.hour" value="' + esc(bk.hour) + '"></div>' +
+              '<div class="cfgx-f"><label>Chốt Thứ 6 (giờ)</label><input type="number" min="0" max="23" data-sched="weeklyReport.fridayHour" value="' + esc(wr.fridayHour) + '"></div>' +
+              '<div class="cfgx-f"><label>Sync report (phút)</label><input type="number" min="5" max="1440" data-sched="weeklyReport.updateIntervalMinutes" value="' + esc(wr.updateIntervalMinutes) + '"></div>' +
+            '</div>'
+          ) +
         '</section>' +
       '</div>' +
-      '<p class="cfgx-sched-note">Riêng <b>dev-watch-bot</b> (quét lỗ hổng CVE/EOL lúc 08:00 &amp; 08:30 T2-T4-T6) chạy trên GitHub Actions, sửa cron trực tiếp trong <code>.github/workflows/*.yml</code>.</p>';
+      '<p class="cfgx-sched-note">Riêng <b>dev-watch-bot</b> (08:00 &amp; 08:30 T2-T4-T6) chạy trên GitHub Actions (<code>.github/workflows/*.yml</code>).</p>';
   }
 
   function onSchedInput(e) {
@@ -711,7 +730,7 @@
       '</section>';
   }
 
-  function pillSpan(cls, text) { return '<span class="cfgx-st ' + cls + '"><i></i>' + esc(text) + '</span>'; }
+  var pillSpan = _SH.pill || function (cls, text) { return '<span class="cfgx-st ' + cls + '"><i></i>' + esc(text) + '</span>'; };
   function intgField(label, scope, idx, k, val, o) {
     o = o || {};
     var attrs = ' data-intg="' + scope + '" data-i="' + idx + '" data-k="' + k + '"' + (o.ro ? ' readonly' : '') + (o.ph ? ' placeholder="' + esc(o.ph) + '"' : '') + (o.list ? ' list="' + o.list + '"' : '');

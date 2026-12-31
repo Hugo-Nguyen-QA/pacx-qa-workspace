@@ -749,23 +749,29 @@ const IC = {
   play: SVG('<path d="M7 4v16l13-8z"/>'),
   trash: SVG('<path d="M3 6h18M8 6V4h8v2M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/>'),
 };
-const NAV = [
-  ['overview', 'Tổng quan', IC.overview, 'Vận hành'],
-  ['review', 'Chờ anh xử lý', IC.review],
-  ['doc-plan', 'Xác nhận Doc', IC.doc],
+const NAV_CORE = [
+  ['overview', 'Tổng quan', IC.overview, 'Chính'],
+  ['review', 'Chờ xử lý', IC.review],
   ['tasks', 'Task & pipeline', IC.tasks],
-  ['office', 'Văn phòng 3D', IC.office],
   ['automation', 'Automation', IC.run, 'Kiểm thử'],
   ['report', 'Báo cáo', IC.report],
-  ['weekly-report', 'Báo cáo tuần', IC.doc],
   ['smoke', 'Smoke / Hồi quy', IC.smoke],
-  ['auth', 'Auth', IC.auth, 'Hệ thống'],
-  ['trello', 'Trello', IC.trello],
-  ['events', 'Sự kiện', IC.events],
-  ['bots', 'Bot đồng hành', IC.bots],
-  ['cleanup', 'Dọn dẹp', IC.trash],
-  ['config', 'Cấu hình', IC.config],
+  ['config', 'Cấu hình', IC.config, 'Quản trị'],
 ];
+const NAV_MORE = [
+  ['trello', 'Trello', IC.trello],
+  ['auth', 'Auth & 2FA', IC.auth],
+  ['weekly-report', 'Báo cáo tuần', IC.doc],
+  ['doc-plan', 'Xác nhận Doc', IC.doc],
+  ['office', 'Văn phòng 3D', IC.office],
+  ['bots', 'Bot đồng hành', IC.bots],
+  ['events', 'Sự kiện', IC.events],
+  ['cleanup', 'Dọn dẹp', IC.trash],
+];
+const navItemHtml = (item: string[]) => {
+  const [id, label, icon, group] = item;
+  return `${group ? `<div class="nav-group" role="presentation">${group}</div>` : ''}<a class="nav-item" href="#${id}" data-sec="${id}" title="${label}" role="tab">${icon}<span class="nav-label">${label}</span><span class="nav-badge" id="badge-${id}" hidden></span></a>`;
+};
 
 // asset version: a new value on every server start, so a browser never keeps an old app/3D script
 const ASSET_V = Date.now().toString(36);
@@ -783,7 +789,13 @@ const PAGE = (refresh, uiLocation) => `<!doctype html><html lang="vi"><head><met
       <button type="button" class="nav-toggle" id="btnNavToggle" title="Thu gọn / Mở rộng thanh điều hướng" aria-label="Thu gọn / Mở rộng thanh điều hướng"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"/></svg></button>
     </div>
     <nav class="nav-list" role="tablist">
-      ${NAV.map(([id, label, icon, group]) => `${group ? `<div class="nav-group" role="presentation">${group}</div>` : ''}<a class="nav-item" href="#${id}" data-sec="${id}" title="${label}" role="tab">${icon}<span class="nav-label">${label}</span><span class="nav-badge" id="badge-${id}" hidden></span></a>`).join('\n      ')}
+      ${NAV_CORE.map(navItemHtml).join('\n      ')}
+      <details class="nav-more" id="navMore">
+        <summary class="nav-more-sum"><span class="nav-more-chev" aria-hidden="true">▸</span><span class="nav-label">Mở rộng (${NAV_MORE.length})</span></summary>
+        <div class="nav-more-list">
+          ${NAV_MORE.map(navItemHtml).join('\n          ')}
+        </div>
+      </details>
     </nav>
     <div class="nav-health" id="navHealth" aria-label="Tình trạng 4 bot"></div>
   </aside>
@@ -793,16 +805,21 @@ const PAGE = (refresh, uiLocation) => `<!doctype html><html lang="vi"><head><met
       <span class="px-status is-skipped" id="connPill" title="Kết nối dữ liệu trực tiếp (SSE)">Đang kết nối</span>
       <span class="topbar-meta" id="meta">đang tải...</span>
       <span class="topbar-spacer"></span>
-      <label class="ai-select" title="Profile AI đang dùng cho pipeline"><span>AI</span><select id="selAiProfile"></select></label>
-      <label class="ai-select" title="Chỉnh nhanh model AI cho toàn bộ module không cần Chrome hoặc khôi phục mặc định"><span>Model</span><select id="selAiOverride">
-        <option value="">Tuỳ chỉnh riêng</option><option value="reset">Theo mặc định profile</option>
-        <option value="all:claude:opus">Tất cả: claude:opus</option><option value="all:claude:sonnet">Tất cả: claude:sonnet</option><option value="all:claude:haiku">Tất cả: claude:haiku</option>
-        <option value="all:gemini:gemini-4-carbon">Tất cả: gemini-4-carbon</option><option value="all:gemini:gemini-4-argon">Tất cả: gemini-4-argon</option><option value="all:gemini:gemini-4-hydrogen">Tất cả: gemini-4-hydrogen</option>
-        <option value="all:gemini:gemini-3.1-pro-preview">Tất cả: gemini-3.1-pro-preview</option><option value="all:gemini:gemini-3-flash-preview">Tất cả: gemini-3-flash-preview</option><option value="all:gemini:gemini-2.5-flash">Tất cả: gemini-2.5-flash</option>
-        <option value="all:gemini:pro">Tất cả: gemini:pro</option><option value="all:gemini:flash">Tất cả: gemini:flash</option>
-      </select></label>
-      <a class="btn sm ghost" href="#tasks" id="btnAiModules" title="Xem & chọn AI chi tiết theo từng module / bước">Module AI</a>
       <a class="px-status is-fail" href="#tasks" id="aiWarnBadge" hidden></a>
+      <details class="topbar-ai" id="topbarAi">
+        <summary class="btn sm ghost" title="Chọn nhanh Profile & Model AI">AI ▾</summary>
+        <div class="topbar-ai-pop">
+          <label class="ai-select" title="Profile AI đang dùng cho pipeline"><span>Profile</span><select id="selAiProfile"></select></label>
+          <label class="ai-select" title="Chỉnh nhanh model AI cho toàn bộ module không cần Chrome hoặc khôi phục mặc định"><span>Model</span><select id="selAiOverride">
+            <option value="">Tuỳ chỉnh riêng</option><option value="reset">Theo mặc định profile</option>
+            <option value="all:claude:opus">Tất cả: claude:opus</option><option value="all:claude:sonnet">Tất cả: claude:sonnet</option><option value="all:claude:haiku">Tất cả: claude:haiku</option>
+            <option value="all:gemini:gemini-4-carbon">Tất cả: gemini-4-carbon</option><option value="all:gemini:gemini-4-argon">Tất cả: gemini-4-argon</option><option value="all:gemini:gemini-4-hydrogen">Tất cả: gemini-4-hydrogen</option>
+            <option value="all:gemini:gemini-3.1-pro-preview">Tất cả: gemini-3.1-pro-preview</option><option value="all:gemini:gemini-3-flash-preview">Tất cả: gemini-3-flash-preview</option><option value="all:gemini:gemini-2.5-flash">Tất cả: gemini-2.5-flash</option>
+            <option value="all:gemini:pro">Tất cả: gemini:pro</option><option value="all:gemini:flash">Tất cả: gemini:flash</option>
+          </select></label>
+          <a class="btn sm" href="#tasks" id="btnAiModules" title="Xem & chọn AI chi tiết theo từng module / bước">Module AI →</a>
+        </div>
+      </details>
       <div id="pxTheme"></div>
     </header>
     <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
@@ -855,6 +872,7 @@ const PAGE = (refresh, uiLocation) => `<!doctype html><html lang="vi"><head><met
     </main>
   </div>
 </div>
+<script src="/ui-shared.js?v=${ASSET_V}"></script>
 <script src="/office.js?v=${ASSET_V}"></script>
 <script src="/app.js?v=${ASSET_V}"></script>
 <script src="/config.js?v=${ASSET_V}"></script>
@@ -938,6 +956,7 @@ export function startDashboard(ctx: Record<string, any>, port: number, refreshSe
   const CSS = 'text/css; charset=utf-8';
   // Whitelist of static files (nothing else under lib/web is served). Vendor files are immutable, so they may be cached.
   const STATIC: Record<string, [string, string, boolean?]> = {
+    '/ui-shared.js': ['ui-shared.js', JS],
     '/office.js': ['office.js', JS],
     '/office3d.js': ['office3d.js', JS],
     '/office.css': ['office.css', CSS],
