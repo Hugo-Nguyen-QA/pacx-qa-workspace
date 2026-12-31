@@ -367,7 +367,8 @@
 
   function renderGateCard() {
     var g = document.getElementById('cfgGate'); if (!g) return;
-    g.innerHTML = '<div class="card cfgx-gate"><div class="cfgx-gate-t"><b>Điều phối test từng task đã tắt ở pacx-qa-workspace</b><small>Workspace này chỉ chạy <b>Automation</b>, <b>Hiển thị</b>, <b>Cấu hình</b> và <b>Dọn dẹp data test</b>. Giao &amp; thực thi test task dùng trực tiếp <code>trello-claude-bot</code> (:3000) + Claude CLI (<code>/qa-run</code> tại <code>S:\\JOB\\PACX\\PACX</code>).</small></div></div>';
+    var html = '<div class="card cfgx-gate"><div class="cfgx-gate-t"><b>Điều phối test từng task đã tắt ở pacx-qa-workspace</b><small>Workspace này chỉ chạy <b>Automation</b>, <b>Hiển thị</b>, <b>Cấu hình</b> và <b>Dọn dẹp data test</b>. Giao &amp; thực thi test task dùng trực tiếp <code>trello-claude-bot</code> (:3000) + Claude CLI (<code>/qa-run</code> tại <code>S:\\JOB\\PACX\\PACX</code>).</small></div></div>';
+    if (g.__h !== html) { g.innerHTML = html; g.__h = html; }
   }
 
   function intgTestBadge(key) {

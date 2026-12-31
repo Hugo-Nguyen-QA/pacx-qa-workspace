@@ -159,7 +159,7 @@
     return { tone: 'is-skipped', label: 'Chưa có dữ liệu' };
   }
 
-  /** Relative freshness pill; highlights stale (> 6h) in amber so QA never trusts old data. */
+  /** Relative freshness pill; buckets <60s as "vừa xong" to avoid 3s DOM re-render flicker, highlights stale (>6h). */
   function freshness(iso: any, staleHours = 6): string {
     if (!iso) return '<span class="px-fresh is-empty">Chưa có dữ liệu</span>';
     var ms = Date.parse(String(iso));
@@ -167,13 +167,13 @@
     var diffSec = Math.max(0, Math.round((Date.now() - ms) / 1000));
     var stale = diffSec > staleHours * 3600;
     var text = diffSec < 60
-      ? diffSec + ' giây trước'
+      ? 'vừa xong'
       : diffSec < 3600
         ? Math.floor(diffSec / 60) + ' phút trước'
         : diffSec < 86400
           ? Math.floor(diffSec / 3600) + ' giờ trước'
           : Math.floor(diffSec / 86400) + ' ngày trước';
-    return '<span class="px-fresh' + (stale ? ' is-stale' : '') + '" title="' + esc(fmtDateTime(iso)) + '">' +
+    return '<span class="px-fresh' + (stale ? ' is-stale' : '') + '">' +
       (stale ? 'Dữ liệu cũ · ' : 'Cập nhật ') + esc(text) + '</span>';
   }
 

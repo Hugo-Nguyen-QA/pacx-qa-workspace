@@ -37,12 +37,12 @@
     if (!iso) return '-';
     var s = (Date.now() - Date.parse(iso)) / 1000; if (isNaN(s)) return '-';
     if (s < 0) return 'sắp tới';
-    if (s < 60) return Math.round(s) + ' giây trước';
-    if (s < 3600) return Math.round(s / 60) + ' phút trước';
-    if (s < 86400) return Math.round(s / 3600) + ' giờ trước';
-    return Math.round(s / 86400) + ' ngày trước';
+    if (s < 60) return 'vừa xong';
+    if (s < 3600) return Math.floor(s / 60) + ' phút trước';
+    if (s < 86400) return Math.floor(s / 3600) + ' giờ trước';
+    return Math.floor(s / 86400) + ' ngày trước';
   };
-  var dur = function (s) { if (s == null || isNaN(s)) return '-'; s = Math.max(0, Math.round(s)); return s < 60 ? s + ' giây' : s < 3600 ? Math.floor(s / 60) + ' phút ' + (s % 60) + 's' : Math.floor(s / 3600) + ' giờ ' + Math.floor(s % 3600 / 60) + ' phút'; };
+  var dur = function (s) { if (s == null || isNaN(s)) return '-'; s = Math.max(0, Math.round(s)); return s < 60 ? s + ' giây' : s < 3600 ? Math.floor(s / 60) + ' phút' : Math.floor(s / 3600) + ' giờ ' + Math.floor(s % 3600 / 60) + ' phút'; };
   function statusClass(st) {
     var s = String(st || '').toUpperCase();
     if (/^(PASS|DONE|COMPLETED|CLOSED|OK|ONLINE|GO|SUCCESS|PASSED|MERGED)/.test(s)) return 'is-pass';
@@ -91,10 +91,11 @@
     edit: svg('<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/>'),
   };
   var cache = {};
-  /** Replace innerHTML only when it changed; keeps typed input values, open <details> folds, and focus across refreshes. */
+  /** Replace innerHTML only when it changed; keeps typed input values, open <details> folds, scroll position, and focus across refreshes. */
   function setHTML(el, html) {
     if (typeof el === 'string') el = $(el);
     if (!el || cache[el.id] === html) return;
+    var winY = window.scrollY;
     var keep = {}; var focus = document.activeElement && el.contains(document.activeElement) ? document.activeElement.id : null;
     el.querySelectorAll('input[id],textarea[id]').forEach(function (i) {
       if (i.classList && (i.classList.contains('doc-chk') || i.classList.contains('doc-fchk'))) return;
@@ -118,6 +119,9 @@
       if (k && openFolds[k]) d.open = true;
     });
     if (focus && document.getElementById(focus)) document.getElementById(focus).focus();
+    if (el.id !== 'meta' && el.id !== 'navHealth' && Math.abs(window.scrollY - winY) > 2) {
+      window.scrollTo(window.scrollX, winY);
+    }
   }
   function toast(text, isErr?) {
     var t = $('toast'); if (!t || !text) return;
@@ -483,8 +487,9 @@
     var issueRow = _SH.issueRow || function (x) { return '<div class="att-row"><b>' + esc(x.title) + '</b></div>'; };
     var stepper = _SH.stepper || function () { return ''; };
 
+    var refAt = (M && M.generatedAt) || (SM && SM.generatedAt) || (cs && cs.at) || null;
     h = '<div class="cfgx-hub-head" style="margin-bottom:2px">' +
-      '<div><h3>Hôm nay</h3><p>' + fresh(S.generatedAt) + ' · ' +
+      '<div><h3>Hôm nay</h3><p>' + (refAt ? fresh(refAt) + ' · ' : '') +
         (att.allClear ? 'Mọi thứ đang ổn định, không có vướng mắc nào cần bạn.' : (blockItems.length ? blockItems.length + ' chặn · ' : '') + (needItems.length ? needItems.length + ' cần bạn' : '')) +
       '</p></div>' +
       '<div class="cfgx-hub-actions">' +

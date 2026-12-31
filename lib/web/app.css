@@ -568,9 +568,8 @@ a.site:hover { transform: translateY(-1px); background: var(--px-surface); }
 .cfgx-tab.is-active .cfgx-tab-badge { background: var(--px-accent-soft); color: var(--px-accent); }
 
 .cfgx-pane { display: none; }
-.cfgx-pane.is-active { display: grid; gap: 16px; animation: cfgxFade .16s ease-out; }
+.cfgx-pane.is-active { display: grid; gap: 16px; }
 #cfgSchedules { display: grid; gap: 16px; }
-@keyframes cfgxFade { from { opacity: 0; transform: translateY(3px); } to { opacity: 1; transform: none; } }
 
 .cfgx-hub-head {
   display: flex; flex-wrap: wrap; align-items: center; gap: 12px;
