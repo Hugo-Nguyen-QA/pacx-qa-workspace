@@ -1755,7 +1755,7 @@
 
   function renderWeeklyReport() {
     setHTML('sec-weekly-report',
-      '<div class="cfgx-hub-head" style="margin-bottom:12px"><div><h3>Báo cáo tuần (T2–T6)</h3><p>Tự đồng bộ tin nhắn Discord (45s/lần) và đối chiếu Google Sheet.</p></div></div>' +
+      '<div class="cfgx-hub-head"><div><h3>Báo cáo tuần (T2–T6)</h3><p>Tự đồng bộ tin nhắn Discord (45s/lần) và đối chiếu Google Sheet.</p></div></div>' +
       weeklyReportHtml());
   }
 
