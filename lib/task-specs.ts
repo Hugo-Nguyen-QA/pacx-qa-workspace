@@ -8,26 +8,15 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { queueFirestoreSync, queueFirestoreDelete } from './firebase-db.js';
+import { readJsonSafe, readTextSafe, writeJsonAtomic } from './shared.js';
 
 const SITES_RE = /^(SG|MY|TH|PH)(,(SG|MY|TH|PH))*$/;
 const HISTORY_MAX = 20;
 
-const readJsonSafe = (p, d = null) => { try { return JSON.parse(fs.readFileSync(p, 'utf8')); } catch { return d; } };
-const readTextSafe = (p) => { try { return fs.readFileSync(p, 'utf8'); } catch { return ''; } };
 const stateDir = (runDir) => path.join(runDir, 'state', 'task-specs');
 const tasksDir = (pacxRoot) => path.join(pacxRoot, 'tools', 'pipeline', 'qa-repo', 'tests', 'tasks');
 
 export const isTaskId = (id) => /^\d{1,6}$/.test(String(id ?? ''));
-
-function writeJsonAtomic(p, data) {
-  fs.mkdirSync(path.dirname(p), { recursive: true });
-  const tmp = `${p}.${process.pid}.tmp`;
-  const body = JSON.stringify(data, null, 2) + '\n';
-  fs.writeFileSync(tmp, body);
-  try { fs.renameSync(tmp, p); } catch {
-    try { fs.writeFileSync(p, body); } finally { try { fs.unlinkSync(tmp); } catch { /* gone */ } }
-  }
-}
 
 /** verdict of one report row: passed | failed | blocked (skipped because staging/data cannot test it) | skipped */
 export function classifyRow(status, note = '') {

@@ -14,6 +14,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { readJsonSafe, writeJsonAtomic } from './shared.js';
 
 const TOKEN_URL = 'https://oauth2.googleapis.com/token';
 const DATASTORE_SCOPE = 'https://www.googleapis.com/auth/datastore';
@@ -23,17 +24,6 @@ const DEFAULT_WORKSPACE_WEB = 'S:\\work-space\\pacx-qa-workspace\\config\\fireba
 const SECRET_KEY_RE = /(?:password|passwd|secret|token|pin|otp|totp|private_?key|cookie|authorization|credential|api_?key)/i;
 const tokenCache = new Map(); // cacheKey -> { token, refreshToken?, expiresAt }
 const debounceTimers = new Map(); // docKey -> Timer
-
-function readJsonSafe(file: string, fallback: any = null): any {
-  try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return fallback; }
-}
-
-function writeJsonAtomic(file, obj) {
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(obj, null, 2) + '\n');
-  fs.renameSync(tmp, file);
-}
 
 function parseServiceAccountObject(raw) {
   if (!raw || typeof raw !== 'object') return null;
@@ -551,7 +541,7 @@ export async function syncAllToFirestore({
   const stateDir = runDir ? path.join(runDir, 'state') : '';
   if (stateDir && fs.existsSync(stateDir)) {
     for (const f of fs.readdirSync(stateDir)) {
-      if (!f.endsWith('.json') || f.startsWith('_') || /^(backup|automation-schedule|firebase-db-status|mongo-tunnel|smoke-baseline)/.test(f)) continue;
+      if (!f.endsWith('.json') || f.startsWith('_') || /^(backup|automation-schedule|schedules|auth-scheduler|firebase-db-status|mongo-tunnel|smoke-baseline)/.test(f)) continue;
       const id = f.slice(0, -5);
       const doc = readJsonSafe(path.join(stateDir, f), null);
       if (doc && (doc.stage || doc.jobs)) await push('qa_tasks', id, doc);
@@ -569,7 +559,13 @@ export async function syncAllToFirestore({
     const sched = readJsonSafe(path.join(stateDir, 'automation-schedule.json'), null);
     if (sched) await push('qa_automation', 'schedule', sched);
 
-    for (const [docId, fileName] of [['smoke-baseline', 'smoke-baseline.json'], ['mongo-tunnel', 'mongo-tunnel.json']]) {
+    for (const [docId, fileName] of [
+      ['smoke-baseline', 'smoke-baseline.json'],
+      ['mongo-tunnel', 'mongo-tunnel.json'],
+      ['schedules', 'schedules.json'],
+      ['auth-scheduler', 'auth-scheduler.json'],
+      ['automation-schedule', 'automation-schedule.json'],
+    ]) {
       const d = readJsonSafe(path.join(stateDir, fileName), null);
       if (d) await push('qa_config', docId, d);
     }
@@ -666,6 +662,13 @@ export async function pullAllFromFirestore({
       restored++;
     } else if (id === 'automation-schedule' && runDir) {
       writeJsonAtomic(path.join(runDir, 'state', 'automation-schedule.json'), payload);
+      restored++;
+    } else if (id === 'schedules' && runDir) {
+      writeJsonAtomic(path.join(runDir, 'state', 'schedules.json'), payload);
+      restored++;
+    } else if (id === 'auth-scheduler') {
+      if (runDir) writeJsonAtomic(path.join(runDir, 'state', 'auth-scheduler.json'), payload);
+      if (authRoot) writeJsonAtomic(path.join(authRoot, 'reports', 'qa-scheduler-config.json'), payload);
       restored++;
     } else if ((id === 'smoke-baseline' || id === 'mongo-tunnel') && runDir) {
       writeJsonAtomic(path.join(runDir, 'state', `${id}.json`), payload);

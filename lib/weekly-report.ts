@@ -12,6 +12,7 @@
 /// <reference types="node" />
 import fs from 'node:fs';
 import path from 'node:path';
+import { readJsonSafe, readTextSafe } from './shared.js';
 
 const DAY_MS = 24 * 3600_000;
 
@@ -178,24 +179,6 @@ export function loadWeeklyReportConfig(botCfg: Record<string, any> = {}): Weekly
     ...raw,
     days: Array.isArray(raw.days) && raw.days.length ? raw.days : DEFAULT_WEEKLY_REPORT_CONFIG.days,
   };
-}
-
-function readJsonSafe<T = any>(filePath: string, fallback: T): T {
-  try {
-    if (!fs.existsSync(filePath)) return fallback;
-    return JSON.parse(fs.readFileSync(filePath, 'utf8')) as T;
-  } catch {
-    return fallback;
-  }
-}
-
-function readTextSafe(filePath: string): string {
-  try {
-    if (!fs.existsSync(filePath)) return '';
-    return fs.readFileSync(filePath, 'utf8');
-  } catch {
-    return '';
-  }
 }
 
 /**

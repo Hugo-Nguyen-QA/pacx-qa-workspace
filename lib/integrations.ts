@@ -8,6 +8,7 @@
 import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
+import { readJsonSafe, writeJsonAtomic } from './shared.js';
 import { spawn } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 
@@ -121,22 +122,6 @@ export function defaultIntegrations(paths = defaultPaths()) {
       },
     ],
   };
-}
-
-function readJsonSafe(file: string, fallback: any = null): any {
-  try {
-    const raw = fs.readFileSync(file, 'utf8').trim();
-    return raw ? JSON.parse(raw) : fallback;
-  } catch {
-    return fallback;
-  }
-}
-
-function writeJsonAtomic(file, obj, mode = 0o644) {
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  const tmp = `${file}.tmp.${process.pid}`;
-  fs.writeFileSync(tmp, JSON.stringify(obj, null, 2) + '\n', { mode });
-  fs.renameSync(tmp, file);
 }
 
 export function maskSecret(val) {

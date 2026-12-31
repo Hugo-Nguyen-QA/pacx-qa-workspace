@@ -34,13 +34,8 @@ function probeTcpLocal(port, host = '127.0.0.1', timeoutMs = 400) {
   });
 }
 
-export const readJsonSafe = (p: string, fallback: any = null): any => {
-  try { return JSON.parse(fs.readFileSync(p, 'utf8')); } catch { return fallback; }
-};
-
-export const readTextSafe = (p, fallback = '') => {
-  try { return fs.readFileSync(p, 'utf8'); } catch { return fallback; }
-};
+import { readJsonSafe, readTextSafe } from './shared.js';
+export { readJsonSafe, readTextSafe };
 
 export const statSafe = (p) => {
   try { return fs.statSync(p); } catch { return null; }

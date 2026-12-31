@@ -518,6 +518,118 @@ a.hcard:hover { border-color: var(--px-line-strong); }
 .dc-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 10px; margin-bottom: 10px; border-radius: var(--px-r-md); background: var(--px-surface-2); border: 1px solid var(--px-line); }
 .dc-toolbar input[type="text"] { flex: 1 1 240px; min-width: 200px; min-height: 30px; padding: 4px 10px; font-family: var(--px-font-mono); font-size: var(--px-fs-xs); color: var(--px-ink); background: var(--px-surface); border: 1px solid var(--px-line-strong); border-radius: var(--px-r-sm); }
 .dc-hint { margin-left: auto; font-size: var(--px-fs-xs); color: var(--px-ink-3); }
+
+/* ---- Unified Config Hub Sub-Tabs & Modern Schedule Cards ---- */
+.cfgx-tabs {
+  display: flex; flex-wrap: nowrap; gap: 6px; overflow-x: auto;
+  padding: 6px; margin: 12px 0 16px;
+  border-radius: var(--px-r-md);
+  background: var(--px-surface-2);
+  border: 1px solid var(--px-line);
+  scrollbar-width: none;
+}
+.cfgx-tabs::-webkit-scrollbar { display: none; }
+.cfgx-tab {
+  position: relative; display: inline-flex; align-items: center; gap: 8px;
+  padding: 8px 14px; border: 1px solid transparent; border-radius: var(--px-r-sm);
+  background: transparent; color: var(--px-ink-2);
+  font: 600 var(--px-fs-sm)/1.2 inherit; white-space: nowrap; cursor: pointer;
+  transition: background var(--px-dur), color var(--px-dur), border-color var(--px-dur), box-shadow var(--px-dur);
+}
+.cfgx-tab:hover { background: var(--px-surface-3); color: var(--px-ink); }
+.cfgx-tab.is-active {
+  background: var(--px-surface); color: var(--px-ink);
+  border-color: var(--px-line-strong);
+  box-shadow: var(--px-shadow-1);
+}
+.cfgx-tab-ico { display: inline-flex; width: 16px; height: 16px; opacity: .82; }
+.cfgx-tab-ico svg { width: 16px; height: 16px; }
+.cfgx-tab.is-active .cfgx-tab-ico { color: var(--px-accent); opacity: 1; }
+.cfgx-tab-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--px-waiting); flex-shrink: 0; }
+.cfgx-tab-badge {
+  display: inline-flex; align-items: center; justify-content: center;
+  min-width: 18px; height: 18px; padding: 0 6px; border-radius: var(--px-r-pill);
+  font-size: 11px; font-weight: 700;
+  background: var(--px-surface-3); color: var(--px-ink-3);
+}
+.cfgx-tab.is-active .cfgx-tab-badge { background: var(--px-accent-soft); color: var(--px-accent); }
+
+.cfgx-pane { display: none; }
+.cfgx-pane.is-active { display: grid; gap: 16px; animation: cfgxFade .16s ease-out; }
+@keyframes cfgxFade { from { opacity: 0; transform: translateY(3px); } to { opacity: 1; transform: none; } }
+
+.cfgx-hub-head {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 12px;
+  padding: 16px 18px; border-radius: var(--px-r-md);
+  background: var(--px-surface); border: 1px solid var(--px-line);
+  box-shadow: var(--px-shadow-1);
+}
+.cfgx-hub-head > div { flex: 1; min-width: 240px; }
+.cfgx-hub-head h3 { margin: 0 0 3px; font-size: var(--px-fs-lg); letter-spacing: -.01em; }
+.cfgx-hub-head p { margin: 0; font-size: var(--px-fs-xs); color: var(--px-ink-3); }
+.cfgx-hub-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+
+.cfgx-sched-grid {
+  display: grid; gap: 14px;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr));
+}
+.cfgx-sched-card {
+  display: grid; gap: 14px; align-content: start;
+  padding: 16px 18px; border-radius: var(--px-r-md);
+  background: var(--px-surface); border: 1px solid var(--px-line);
+  border-top: 3px solid var(--sc, var(--px-accent));
+  box-shadow: var(--px-shadow-1);
+  transition: border-color var(--px-dur), box-shadow var(--px-dur);
+}
+.cfgx-sched-card:hover { border-color: color-mix(in srgb, var(--sc, var(--px-accent)) 45%, var(--px-line)); }
+.cfgx-sched-ch { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 8px 10px; }
+.cfgx-sched-ch > div { flex: 1; min-width: 180px; }
+.cfgx-sched-ch b { display: block; font-size: var(--px-fs-md); color: var(--px-ink); }
+.cfgx-sched-ch small { display: block; margin-top: 2px; font-size: var(--px-fs-xs); color: var(--px-ink-3); }
+
+.cfgx-sw-grid { display: flex; flex-wrap: wrap; gap: 8px; }
+.cfgx-sw-pill {
+  display: inline-flex; align-items: center; gap: 8px;
+  padding: 6px 11px; border-radius: var(--px-r-sm);
+  border: 1px solid var(--px-line-strong); background: var(--px-surface-2);
+  font-size: var(--px-fs-xs); font-weight: 600; color: var(--px-ink-2);
+  cursor: pointer; user-select: none;
+  transition: background var(--px-dur), border-color var(--px-dur), color var(--px-dur);
+}
+.cfgx-sw-pill input { margin: 0; accent-color: var(--sc, var(--px-accent)); cursor: pointer; }
+.cfgx-sw-pill:has(input:checked) {
+  background: color-mix(in srgb, var(--sc, var(--px-accent)) 12%, var(--px-surface));
+  border-color: color-mix(in srgb, var(--sc, var(--px-accent)) 55%, var(--px-line));
+  color: var(--px-ink);
+}
+
+.cfgx-fields-grid {
+  display: grid; gap: 10px 12px;
+  grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+}
+.cfgx-daypills { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 2px; }
+.cfgx-daypill {
+  position: relative; display: inline-flex; align-items: center; justify-content: center;
+  min-width: 38px; height: 30px; padding: 0 10px;
+  border-radius: var(--px-r-pill);
+  border: 1px solid var(--px-line-strong); background: var(--px-surface-2);
+  font-size: 12px; font-weight: 650; color: var(--px-ink-3);
+  cursor: pointer; user-select: none;
+  transition: all var(--px-dur);
+}
+.cfgx-daypill input { position: absolute; opacity: 0; inset: 0; cursor: pointer; margin: 0; }
+.cfgx-daypill:hover { border-color: var(--sc, var(--px-accent)); color: var(--px-ink); }
+.cfgx-daypill:has(input:checked) {
+  background: var(--sc, var(--px-accent));
+  border-color: var(--sc, var(--px-accent));
+  color: #fff;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, .14);
+}
+.cfgx-sched-note {
+  margin: 0; padding: 10px 14px; border-radius: var(--px-r-sm);
+  background: var(--px-surface-2); border: 1px solid var(--px-line);
+  font-size: var(--px-fs-xs); color: var(--px-ink-3);
+}
 .dc-list { display: grid; gap: 8px; }
 .dc-item { display: grid; gap: 5px; padding: 9px 12px; border-radius: var(--px-r-md); background: var(--px-surface-2); border: 1px solid var(--px-line); transition: border-color var(--px-dur); }
 .dc-item:hover { border-color: var(--px-line-strong); }

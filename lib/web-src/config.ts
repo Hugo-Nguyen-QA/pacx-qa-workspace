@@ -12,7 +12,11 @@
   var PROPS = [['desk', 'Bàn làm việc + tủ máy'], ['vault', 'Két sắt (bảo mật)'], ['board', 'Bảng Trello'], ['rack', 'Tủ máy chủ + ăng-ten']];
   var BUILTIN = { self: 'Bot điều phối', auth: 'Có sẵn', trello: 'Có sẵn', devwatch: 'Có sẵn' };
   var PALETTE = ['#14b8a6', '#f97316', '#8b5cf6', '#ec4899', '#0ea5e9', '#84cc16', '#eab308', '#ef4444'];
-  var st: Record<string, any> = { me: null, model: null, saved: null, savedIds: { projects: {}, bots: {} }, intg: null, intgSaved: null, intgMeta: null, intgEdit: null, intgTest: {}, intgBusy: false, dbShowPw: {}, pmEditKey: false, authSt: null, vaultForm: { pin: '' }, msg: null, log: [], busy: false, edit: null, pw: false, showPw: false, probe: {}, loginErr: '', tried: false };
+  function loadTab() {
+    try { var v = sessionStorage.getItem('pacx_cfg_tab'); return (v === 'schedules' || v === 'projects' || v === 'integrations' || v === 'logs') ? v : 'schedules'; } catch (e) { return 'schedules'; }
+  }
+  function saveTab(v) { try { sessionStorage.setItem('pacx_cfg_tab', v); } catch (e) {} }
+  var st: Record<string, any> = { tab: loadTab(), me: null, model: null, saved: null, savedIds: { projects: {}, bots: {} }, intg: null, intgSaved: null, intgMeta: null, intgEdit: null, intgTest: {}, intgBusy: false, sched: null, schedSaved: null, schedAuth: null, schedBusy: false, schedMsg: null, dbShowPw: {}, pmEditKey: false, authSt: null, vaultForm: { pin: '' }, msg: null, log: [], busy: false, edit: null, pw: false, showPw: false, probe: {}, loginErr: '', tried: false };
 
   /* ---------- server ---------- */
   function api(path, body?) {
@@ -23,13 +27,14 @@
     return api('/api/admin/me').then(function (me) {
       st.me = me;
       if (!me.user) { render(); return; }
-      if ((dirty() && st.model) || (intgDirty() && st.intg)) { render(); return; } // keep unsaved edits
-      return Promise.all([api('/api/admin/registry'), api('/api/admin/integrations'), api('/api/admin/auth/status').catch(function () { return null; })]).then(function (res) {
-        var r = res[0], ig = res[1], au = res[2];
+      if ((dirty() && st.model) || (intgDirty() && st.intg) || (schedDirty() && st.sched)) { render(); return; } // keep unsaved edits
+      return Promise.all([api('/api/admin/registry'), api('/api/admin/integrations'), api('/api/admin/auth/status').catch(function () { return null; }), api('/api/admin/schedules').catch(function () { return null; })]).then(function (res) {
+        var r = res[0], ig = res[1], au = res[2], sc = res[3];
         if (!r.ok) { flash('bad', esc(r.error || 'Không đọc được cấu hình')); return; }
         adopt(r.registry, r.log);
         if (ig && ig.ok && ig.integrations) adoptIntg(ig.integrations);
         if (au && au.ok && au.status) st.authSt = au.status;
+        if (sc && sc.ok && sc.schedules) adoptSched(sc.schedules, sc.auth);
         var notes = (r.errors || []).concat(r.warnings || []);
         if (notes.length) flash('warn', notes.map(esc).join('<br>')); else render();
       });
@@ -87,7 +92,13 @@
     st.pmEditKey = false;
   }
   var intgDirty = function () { return Boolean(st.intg) && JSON.stringify(st.intg) !== st.intgSaved; };
-  var dirty = function () { var d = Boolean(st.model) && JSON.stringify(st.model) !== st.saved; window.__pacxDirty = d || intgDirty(); return d; };
+  function adoptSched(data, authMeta?) {
+    st.schedSaved = JSON.stringify(data);
+    st.sched = JSON.parse(st.schedSaved);
+    if (authMeta !== undefined) st.schedAuth = authMeta;
+  }
+  var schedDirty = function () { return Boolean(st.sched) && JSON.stringify(st.sched) !== st.schedSaved; };
+  var dirty = function () { var d = Boolean(st.model) && JSON.stringify(st.model) !== st.saved; window.__pacxDirty = d || intgDirty() || schedDirty(); return d; };
   function flash(kind, html) { st.msg = kind ? { kind: kind, html: html } : null; render(); if (kind === 'ok') setTimeout(function () { if (st.msg && st.msg.kind === 'ok') { st.msg = null; renderBar(); } }, 6000); }
 
   /* ---------- validation (mirrors lib/projects.mjs) ---------- */
@@ -151,9 +162,48 @@
     }
     if (!me.user) { el.innerHTML = loginHtml(); var u = document.getElementById('cfgUser'); if (u && !u.value) u.focus(); return; }
     var focus = document.activeElement && document.activeElement.id;
-    el.innerHTML = '<div class="cfgx-bar" id="cfgBar"></div><div id="cfgMsg"></div><div id="cfgGate"></div><div class="cfgx-grid" id="cfgGrid"></div><div id="cfgIntegrations"></div>' + logHtml() + '<div id="cfgDrawer"></div>';
-    renderBar(); renderGateCard(); renderGrid(); renderIntegrations(); renderDrawer();
+    var t = st.tab || 'schedules';
+    el.innerHTML =
+      '<div class="cfgx-bar" id="cfgBar"></div>' +
+      '<div id="cfgMsg"></div>' +
+      '<nav class="cfgx-tabs" id="cfgTabs" role="tablist" aria-label="Nhóm cấu hình"></nav>' +
+      '<div class="cfgx-pane' + (t === 'schedules' ? ' is-active' : '') + '" data-pane="schedules" role="tabpanel"><div id="cfgSchedules"></div></div>' +
+      '<div class="cfgx-pane' + (t === 'projects' ? ' is-active' : '') + '" data-pane="projects" role="tabpanel"><div id="cfgGate"></div><div class="cfgx-grid" id="cfgGrid"></div></div>' +
+      '<div class="cfgx-pane' + (t === 'integrations' ? ' is-active' : '') + '" data-pane="integrations" role="tabpanel"><div id="cfgIntegrations"></div></div>' +
+      '<div class="cfgx-pane' + (t === 'logs' ? ' is-active' : '') + '" data-pane="logs" role="tabpanel">' + logHtml(true) + '</div>' +
+      '<div id="cfgDrawer"></div>';
+    renderBar(); renderTabs(); renderGateCard(); renderSchedules(); renderGrid(); renderIntegrations(); renderDrawer();
     if (focus && document.getElementById(focus)) document.getElementById(focus).focus();
+  }
+
+  function renderTabs() {
+    var nav = document.getElementById('cfgTabs'); if (!nav) return;
+    var cur = st.tab || 'schedules';
+    var items = [
+      { id: 'schedules', label: 'Lịch chạy tự động', dirty: schedDirty(), ico: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>' },
+      { id: 'projects', label: 'Dự án & Bot', dirty: Boolean(st.model) && JSON.stringify(st.model) !== st.saved, ico: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>' },
+      { id: 'integrations', label: 'Kết nối & Vault', dirty: intgDirty(), ico: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.07 0l2.83-2.83a5 5 0 0 0-7.07-7.07L11 4.93"/><path d="M14 11a5 5 0 0 0-7.07 0L4.1 13.83a5 5 0 1 0 7.07 7.07L13 19.07"/></svg>' },
+      { id: 'logs', label: 'Nhật ký', badge: st.log.length || 0, ico: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h16M4 12h16M4 18h10"/></svg>' },
+    ];
+    nav.innerHTML = items.map(function (it) {
+      var active = cur === it.id;
+      return '<button type="button" role="tab" aria-selected="' + active + '" class="cfgx-tab' + (active ? ' is-active' : '') + '" data-act="cfg-tab" data-tab="' + it.id + '">' +
+        '<span class="cfgx-tab-ico" aria-hidden="true">' + it.ico + '</span>' +
+        '<span>' + esc(it.label) + '</span>' +
+        (it.dirty ? '<span class="cfgx-tab-dot" title="Có thay đổi chưa lưu"></span>' : '') +
+        (typeof it.badge === 'number' && it.badge > 0 ? '<span class="cfgx-tab-badge">' + it.badge + '</span>' : '') +
+        '</button>';
+    }).join('');
+  }
+
+  function switchTab(id) {
+    if (!id || id === st.tab) return;
+    st.tab = id; saveTab(id);
+    var el = root(); if (!el) return;
+    el.querySelectorAll('.cfgx-pane').forEach(function (p) {
+      p.classList.toggle('is-active', p.getAttribute('data-pane') === id);
+    });
+    renderTabs();
   }
 
   function loginHtml() {
@@ -177,6 +227,7 @@
       '<button type="button" class="btn" data-act="revert"' + (d ? '' : ' disabled') + '>Hoàn tác</button>' +
       '<button type="button" class="btn primary" data-act="save" title="Ctrl+S"' + (d && !st.busy ? '' : ' disabled') + '>' + (st.busy ? 'Đang lưu...' : 'Lưu cấu hình') + '</button></span>';
     var msg = document.getElementById('cfgMsg');
+    renderTabs();
     if (msg) msg.innerHTML = (st.msg ? '<div class="banner is-' + st.msg.kind + '" role="status"><div class="grow">' + st.msg.html + '</div><button type="button" class="btn sm ghost" data-act="close-msg">Đóng</button></div>' : '') +
       (v.list.length && d && st.tried ? '<div class="banner is-bad"><div class="grow"><b>Chưa lưu được.</b> ' + v.list.slice(0, 4).map(esc).join(' · ') + (v.list.length > 4 ? ' ...' : '') + '</div></div>' : '') +
       (st.pw ? pwHtml() : '');
@@ -331,6 +382,195 @@
     return '<div class="cfgx-test-msg is-bad">' + esc(r.error || 'Kết nối thất bại') + '</div>';
   }
 
+  function renderSchedules() {
+    var wrap = document.getElementById('cfgSchedules');
+    if (!wrap) return;
+    if (!st.sched) {
+      wrap.innerHTML = '<div class="cfgx-hub-head"><div><h3>Lịch chạy tự động (Local &amp; Hosted)</h3><p>Đang tải cấu hình lịch...</p></div></div>';
+      return;
+    }
+    var sc = st.sched;
+    var sDirty = schedDirty();
+    var authMeta = st.schedAuth || { online: false, status: null };
+    var nextAuth = authMeta.status && authMeta.status.nextRunAt
+      ? new Date(authMeta.status.nextRunAt).toLocaleString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh', hour: '2-digit', minute: '2-digit', day: '2-digit', month: '2-digit' })
+      : '—';
+    var DAY_LABELS = [[1, 'T2'], [2, 'T3'], [3, 'T4'], [4, 'T5'], [5, 'T6'], [6, 'T7'], [0, 'CN']];
+    function dayPills(scope, arr) {
+      var list = Array.isArray(arr) ? arr : [];
+      return '<div class="cfgx-daypills">' + DAY_LABELS.map(function (d) {
+        return '<label class="cfgx-daypill"><input type="checkbox" data-sched-day="' + scope + '" value="' + d[0] + '"' + (list.indexOf(d[0]) >= 0 ? ' checked' : '') + '>' + d[1] + '</label>';
+      }).join('') + '</div>';
+    }
+    function suitePills(arr) {
+      var list = Array.isArray(arr) ? arr : [];
+      return '<div class="cfgx-daypills">' + ['unit', 'api', 'security', 'perf'].map(function (sn) {
+        return '<label class="cfgx-daypill" style="min-width:62px"><input type="checkbox" data-sched-suite="' + sn + '"' + (list.indexOf(sn) >= 0 ? ' checked' : '') + '>' + sn + '</label>';
+      }).join('') + '</div>';
+    }
+    var a = sc.authScheduler || { enabled: true, mode: 'core', times: ['10:00'], days: [1, 3, 5] };
+    var au = sc.automation || { enabled: false, intervalMinutes: 240, startHour: 8, endHour: 18, days: [1, 2, 3, 4, 5], site: 'SG', suites: ['unit', 'api', 'security'] };
+    var w = sc.watch || { taskOrchestration: false, autoResumeAi: false, autoRetestAi: false, allowInProgressTasks: false, intervalMinutes: 30, startHour: 8, endHour: 18, days: [1, 2, 3, 4, 5] };
+    var bk = sc.backup || { enabled: true, intervalHours: 6, hour: 22 };
+    var wr = sc.weeklyReport || { enabled: true, updateIntervalMinutes: 30, startHour: 8, endHour: 18, fridayHour: 16, days: [1, 2, 3, 4, 5] };
+    var activeCount = [a.enabled, au.enabled, w.taskOrchestration, bk.enabled, wr.enabled].filter(Boolean).length;
+    var authBadge = authMeta.online
+      ? pillSpan('is-on', 'Online · kế tiếp ' + nextAuth)
+      : pillSpan('is-unknown', 'Offline · chờ Firestore');
+    var msgHtml = st.schedMsg
+      ? '<div class="cfgx-test-msg ' + (st.schedMsg.ok ? 'is-ok' : 'is-bad') + '">' + esc(st.schedMsg.text) + '</div>'
+      : '';
+
+    wrap.innerHTML =
+      '<div class="cfgx-hub-head">' +
+        '<div><h3>Lịch chạy tự động (Local &amp; Hosted)</h3>' +
+        '<p>' + activeCount + '/5 luồng đang bật · Tự lưu cục bộ &amp; đồng bộ Cloud Firestore (<code>qa_config/*</code>) để giữ nguyên khi restart hoặc host mới.</p></div>' +
+        '<div class="cfgx-hub-actions">' +
+          '<span class="cfgx-state ' + (sDirty ? 'is-warn' : 'is-ok') + '">' + (sDirty ? 'Chưa lưu lịch' : 'Đã đồng bộ') + '</span>' +
+          '<button type="button" class="btn sm" data-act="revert-sched"' + (sDirty ? '' : ' disabled') + '>Hoàn tác</button>' +
+          '<button type="button" class="btn sm primary" data-act="save-sched"' + (st.schedBusy ? ' disabled' : '') + '>' + (st.schedBusy ? 'Đang lưu...' : 'Lưu &amp; Áp dụng') + '</button>' +
+        '</div>' +
+      '</div>' +
+      msgHtml +
+      '<div class="cfgx-sched-grid">' +
+        '<section class="cfgx-sched-card" style="--sc:#0ea5e9">' +
+          '<div class="cfgx-sched-ch"><div><b>Login / Đăng ký / Mua hàng</b><small>pacx-auth-bot (:3888) · tự bỏ qua nếu mất VPN</small></div>' + authBadge + '</div>' +
+          '<div class="cfgx-sw-grid"><label class="cfgx-sw-pill"><input type="checkbox" data-sched="authScheduler.enabled"' + (a.enabled ? ' checked' : '') + '>Bật lịch tự động</label></div>' +
+          '<div class="cfgx-fields-grid">' +
+            '<div class="cfgx-f"><label>Chế độ chạy</label><select data-sched="authScheduler.mode">' +
+              '<option value="core"' + (a.mode === 'core' ? ' selected' : '') + '>core (đầy đủ 4 site)</option>' +
+              '<option value="all"' + (a.mode === 'all' ? ' selected' : '') + '>all (6 luồng chính)</option>' +
+              '<option value="smoke"' + (a.mode === 'smoke' ? ' selected' : '') + '>smoke (nhanh, an toàn)</option></select></div>' +
+            '<div class="cfgx-f"><label>Giờ chạy (GMT+7)</label><input type="text" data-sched="authScheduler.times" value="' + esc((a.times || ['10:00']).join(', ')) + '" placeholder="10:00, 14:30"></div>' +
+          '</div>' +
+          '<div class="cfgx-f"><label>Ngày chạy trong tuần</label>' + dayPills('authScheduler', a.days) + '</div>' +
+        '</section>' +
+
+        '<section class="cfgx-sched-card" style="--sc:#10b981">' +
+          '<div class="cfgx-sched-ch"><div><b>Automation Suites 0-token</b><small>Unit · API · Security · Performance (Staging)</small></div>' + pillSpan(au.enabled ? 'is-on' : 'is-off', au.enabled ? 'Đang bật' : 'Đang tắt') + '</div>' +
+          '<div class="cfgx-sw-grid"><label class="cfgx-sw-pill"><input type="checkbox" data-sched="automation.enabled"' + (au.enabled ? ' checked' : '') + '>Bật chạy định kỳ</label></div>' +
+          '<div class="cfgx-fields-grid">' +
+            '<div class="cfgx-f"><label>Site</label><select data-sched="automation.site">' + ['SG', 'MY', 'TH', 'PH', 'ALL'].map(function (s) { return '<option value="' + s + '"' + (au.site === s ? ' selected' : '') + '>' + s + '</option>'; }).join('') + '</select></div>' +
+            '<div class="cfgx-f"><label>Chu kỳ (phút)</label><input type="number" min="15" max="1440" data-sched="automation.intervalMinutes" value="' + esc(au.intervalMinutes) + '"></div>' +
+            '<div class="cfgx-f"><label>Từ giờ</label><input type="number" min="0" max="23" data-sched="automation.startHour" value="' + esc(au.startHour) + '"></div>' +
+            '<div class="cfgx-f"><label>Đến giờ</label><input type="number" min="1" max="24" data-sched="automation.endHour" value="' + esc(au.endHour) + '"></div>' +
+          '</div>' +
+          '<div class="cfgx-f"><label>Suites</label>' + suitePills(au.suites) + '</div>' +
+          '<div class="cfgx-f"><label>Ngày chạy</label>' + dayPills('automation', au.days) + '</div>' +
+        '</section>' +
+
+        '<section class="cfgx-sched-card" style="--sc:#f59e0b">' +
+          '<div class="cfgx-sched-ch"><div><b>Watch điều phối Task &amp; Retest</b><small>Tự quét task dang dở &amp; case Ready for Retest</small></div>' + pillSpan(w.taskOrchestration ? 'is-on' : 'is-off', w.taskOrchestration ? 'Đang bật' : 'Đang tắt') + '</div>' +
+          '<div class="cfgx-sw-grid">' +
+            '<label class="cfgx-sw-pill"><input type="checkbox" data-sched="watch.taskOrchestration"' + (w.taskOrchestration ? ' checked' : '') + '>Bật điều phối Watch</label>' +
+            '<label class="cfgx-sw-pill"><input type="checkbox" data-sched="watch.autoResumeAi"' + (w.autoResumeAi ? ' checked' : '') + '>Tự chạy AI tiếp</label>' +
+            '<label class="cfgx-sw-pill"><input type="checkbox" data-sched="watch.autoRetestAi"' + (w.autoRetestAi ? ' checked' : '') + '>Tự Retest bằng AI</label>' +
+            '<label class="cfgx-sw-pill"><input type="checkbox" data-sched="watch.allowInProgressTasks"' + (w.allowInProgressTasks ? ' checked' : '') + '>Quét In Progress</label>' +
+          '</div>' +
+          '<div class="cfgx-fields-grid">' +
+            '<div class="cfgx-f"><label>Chu kỳ (phút)</label><input type="number" min="5" max="1440" data-sched="watch.intervalMinutes" value="' + esc(w.intervalMinutes) + '"></div>' +
+            '<div class="cfgx-f"><label>Từ giờ</label><input type="number" min="0" max="23" data-sched="watch.startHour" value="' + esc(w.startHour) + '"></div>' +
+            '<div class="cfgx-f"><label>Đến giờ</label><input type="number" min="1" max="24" data-sched="watch.endHour" value="' + esc(w.endHour) + '"></div>' +
+          '</div>' +
+          '<div class="cfgx-f"><label>Ngày chạy</label>' + dayPills('watch', w.days) + '</div>' +
+        '</section>' +
+
+        '<section class="cfgx-sched-card" style="--sc:#8b5cf6">' +
+          '<div class="cfgx-sched-ch"><div><b>Backup &amp; Weekly QA Report</b><small>Sao lưu git pacx-bot-data &amp; tổng hợp báo cáo Thứ 6</small></div>' + pillSpan((bk.enabled || wr.enabled) ? 'is-on' : 'is-off', (bk.enabled ? 'Backup ON' : 'Backup OFF') + ' · ' + (wr.enabled ? 'Report ON' : 'Report OFF')) + '</div>' +
+          '<div class="cfgx-sw-grid">' +
+            '<label class="cfgx-sw-pill"><input type="checkbox" data-sched="backup.enabled"' + (bk.enabled ? ' checked' : '') + '>Bật Backup Git</label>' +
+            '<label class="cfgx-sw-pill"><input type="checkbox" data-sched="weeklyReport.enabled"' + (wr.enabled ? ' checked' : '') + '>Bật Weekly Report</label>' +
+          '</div>' +
+          '<div class="cfgx-fields-grid">' +
+            '<div class="cfgx-f"><label>Backup mỗi (giờ)</label><input type="number" min="1" max="168" data-sched="backup.intervalHours" value="' + esc(bk.intervalHours) + '"></div>' +
+            '<div class="cfgx-f"><label>Giờ backup đêm</label><input type="number" min="0" max="23" data-sched="backup.hour" value="' + esc(bk.hour) + '"></div>' +
+            '<div class="cfgx-f"><label>Chốt Thứ 6 (giờ)</label><input type="number" min="0" max="23" data-sched="weeklyReport.fridayHour" value="' + esc(wr.fridayHour) + '"></div>' +
+            '<div class="cfgx-f"><label>Sync report (phút)</label><input type="number" min="5" max="1440" data-sched="weeklyReport.updateIntervalMinutes" value="' + esc(wr.updateIntervalMinutes) + '"></div>' +
+          '</div>' +
+        '</section>' +
+      '</div>' +
+      '<p class="cfgx-sched-note">Riêng <b>dev-watch-bot</b> (quét lỗ hổng CVE/EOL lúc 08:00 &amp; 08:30 T2-T4-T6) chạy trên GitHub Actions, sửa cron trực tiếp trong <code>.github/workflows/*.yml</code>.</p>';
+  }
+
+  function onSchedInput(e) {
+    var t = e.target;
+    if (!t || !st.sched) return;
+    var dayScope = t.getAttribute && t.getAttribute('data-sched-day');
+    if (dayScope) {
+      if (e.type !== 'change') return;
+      var dayVal = Number(t.value);
+      var arr = Array.isArray(st.sched[dayScope].days) ? st.sched[dayScope].days.slice() : [];
+      var idx = arr.indexOf(dayVal);
+      if (t.checked && idx < 0) arr.push(dayVal);
+      if (!t.checked && idx >= 0) arr.splice(idx, 1);
+      arr.sort(function (a, b) { return a - b; });
+      st.sched[dayScope].days = arr;
+      syncSchedBar();
+      return;
+    }
+    var suiteVal = t.getAttribute && t.getAttribute('data-sched-suite');
+    if (suiteVal) {
+      if (e.type !== 'change') return;
+      var sa = Array.isArray(st.sched.automation.suites) ? st.sched.automation.suites.slice() : [];
+      var si = sa.indexOf(suiteVal);
+      if (t.checked && si < 0) sa.push(suiteVal);
+      if (!t.checked && si >= 0) sa.splice(si, 1);
+      st.sched.automation.suites = sa;
+      syncSchedBar();
+      return;
+    }
+    var pathAttr = t.getAttribute && t.getAttribute('data-sched');
+    if (!pathAttr) return;
+    if (e.type === 'change' && t.tagName === 'INPUT' && t.type !== 'checkbox') return;
+    var parts = pathAttr.split('.');
+    var sec = parts[0], key = parts[1];
+    if (!st.sched[sec]) return;
+    if (t.type === 'checkbox') st.sched[sec][key] = t.checked;
+    else if (t.type === 'number') st.sched[sec][key] = Number(t.value);
+    else if (key === 'times') st.sched[sec][key] = String(t.value || '').split(/[\s,;]+/).map(function (x) { return x.trim(); }).filter(Boolean);
+    else st.sched[sec][key] = t.value;
+    syncSchedBar();
+  }
+
+  function syncSchedBar() {
+    dirty();
+    var sec = document.getElementById('cfgSchedules');
+    if (sec) {
+      var d = schedDirty();
+      var pill = sec.querySelector('.cfgx-state');
+      if (pill) { pill.className = 'cfgx-state ' + (d ? 'is-warn' : 'is-ok'); pill.textContent = d ? 'Chưa lưu lịch' : 'Đã đồng bộ'; }
+      var rev = sec.querySelector('[data-act="revert-sched"]') as HTMLButtonElement | null;
+      if (rev) rev.disabled = !d;
+    }
+    renderTabs();
+  }
+
+  function saveSchedules() {
+    if (!st.sched || st.schedBusy) return;
+    st.schedBusy = true; st.schedMsg = null; renderSchedules();
+    api('/api/admin/schedules', st.sched).then(function (r) {
+      st.schedBusy = false;
+      if (r.status === 401) return sessionLost();
+      if (!r.ok) { st.schedMsg = { ok: false, text: r.error || 'Không lưu được lịch' }; renderSchedules(); return; }
+      adoptSched(r.schedules);
+      api('/api/admin/schedules').then(function (re) {
+        if (re && re.ok) st.schedAuth = re.auth;
+        st.schedMsg = {
+          ok: true,
+          text: r.authOnline
+            ? 'Đã lưu & áp dụng ngay vào pacx-auth-bot (:3888), bot watch và đồng bộ Firestore.'
+            : 'Đã lưu cục bộ & đồng bộ Firestore. pacx-auth-bot đang offline nên sẽ tự nhận lịch mới khi online.'
+        };
+        dirty();
+        renderSchedules();
+      }).catch(function () { renderSchedules(); });
+    }).catch(function (err) {
+      st.schedBusy = false;
+      st.schedMsg = { ok: false, text: err.message || 'Lỗi kết nối' };
+      renderSchedules();
+    });
+  }
+
   function renderIntegrations() {
     var wrap = document.getElementById('cfgIntegrations');
     if (!wrap) return;
@@ -480,14 +720,16 @@
       '<input type="' + type + '"' + attrs + ' value="' + esc(val == null ? '' : val) + '"' + (type === 'number' ? ' min="1" max="65535"' : '') + ' autocomplete="off" spellcheck="false"></div>';
   }
 
-  function logHtml() {
-    if (!st.log.length) return '';
-    return '<details class="card cfgx-log"><summary><b>Nhật ký thay đổi</b> <span class="small muted">' + st.log.length + ' dòng gần nhất · logs/config-changes.log</span></summary><ul>' + st.log.map(function (l) {
+  function logHtml(asCard?) {
+    if (!st.log.length) return asCard ? '<section class="card"><p class="muted" style="margin:0">Chưa có nhật ký thay đổi cấu hình nào.</p></section>' : '';
+    var items = st.log.map(function (l) {
       var m = /^(\S+)\s+(\S+)\s*(.*)$/.exec(l) || [l, '', l, ''];
-      var what = { 'save-registry': 'Lưu cấu hình', 'save-integrations': 'Lưu kết nối Postman & DB', login: 'Đăng nhập', 'login-fail': 'Đăng nhập sai', 'password-changed': 'Đổi mật khẩu' }[m[2]] || m[2];
+      var what = { 'save-registry': 'Lưu cấu hình', 'save-integrations': 'Lưu kết nối Postman & DB', 'save-schedules': 'Lưu lịch chạy tự động', login: 'Đăng nhập', 'login-fail': 'Đăng nhập sai', 'password-changed': 'Đổi mật khẩu' }[m[2]] || m[2];
       var when = m[1] ? new Date(m[1]).toLocaleString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh', hour: '2-digit', minute: '2-digit', day: '2-digit', month: '2-digit' }) : '';
       return '<li><span class="muted">' + esc(when) + '</span> <b>' + esc(what) + '</b> <span class="small muted">' + esc(m[3]) + '</span></li>';
-    }).join('') + '</ul></details>';
+    }).join('');
+    if (asCard) return '<section class="card cfgx-log"><div class="card-h"><h2>Nhật ký thay đổi</h2><span class="sub">' + st.log.length + ' dòng gần nhất · logs/config-changes.log</span></div><ul>' + items + '</ul></section>';
+    return '<details class="card cfgx-log"><summary><b>Nhật ký thay đổi</b> <span class="small muted">' + st.log.length + ' dòng gần nhất · logs/config-changes.log</span></summary><ul>' + items + '</ul></details>';
   }
 
   function onIntgInput(e) {
@@ -517,6 +759,7 @@
   }
   function syncIntgBar() {
     dirty();
+    renderTabs();
     var sec = document.getElementById('cfgIntegrations');
     if (!sec) return;
     var badge = sec.querySelector('.cfgx-intg-h .cfgx-state');
@@ -574,6 +817,9 @@
     if (act === 'close-msg') { st.msg = null; return renderBar(); }
     if (act === 'logout') { if ((dirty() || intgDirty()) && !confirm('Có thay đổi chưa lưu. Vẫn đăng xuất?')) return; return api('/api/admin/logout', {}).then(function () { st.model = null; st.saved = null; st.intg = null; st.intgSaved = null; st.edit = null; st.msg = null; document.body.classList.remove('cfgx-open'); load(); }); }
     if (act === 'toggle-pw') { st.pw = !st.pw; renderBar(); if (st.pw) { var c = document.getElementById('pwCur'); if (c) c.focus(); } return; }
+    if (act === 'cfg-tab') { switchTab(b.getAttribute('data-tab')); return; }
+    if (act === 'save-sched') { saveSchedules(); return; }
+    if (act === 'revert-sched') { if (st.schedSaved) { adoptSched(JSON.parse(st.schedSaved)); st.schedMsg = null; dirty(); renderSchedules(); } return; }
     if (act === 'save-intg') return saveIntegrationsUi();
     if (act === 'revert-intg') { if (!confirm('Bỏ thay đổi kết nối chưa lưu?')) return; st.intg = JSON.parse(st.intgSaved); st.intgTest = {}; st.pmEditKey = false; renderIntegrations(); dirty(); return; }
     if (act === 'edit-pm-key') { st.pmEditKey = true; renderIntegrations(); var pk = document.getElementById('intgPmKey'); if (pk) pk.focus(); return; }
@@ -860,6 +1106,8 @@
     el.addEventListener('focusin', unlockAutofillGuard);
     el.addEventListener('input', onInput);
     el.addEventListener('change', onInput);
+    el.addEventListener('input', onSchedInput);
+    el.addEventListener('change', onSchedInput);
     el.addEventListener('change', onGateToggle);
     el.addEventListener('click', onClick);
     el.addEventListener('submit', onSubmit);
@@ -887,7 +1135,7 @@
       }
     });
     setInterval(function () { if (location.hash === '#config' && !document.hidden) updateStatus(); }, 5000);
-    window.addEventListener('beforeunload', function (e) { if (dirty() || intgDirty()) { e.preventDefault(); e.returnValue = ''; } });
+    window.addEventListener('beforeunload', function (e) { if (dirty() || intgDirty() || schedDirty()) { e.preventDefault(); e.returnValue = ''; } });
     if ((location.hash || '') === '#config') load();
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init); else init();

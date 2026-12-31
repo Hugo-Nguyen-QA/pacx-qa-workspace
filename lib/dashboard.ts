@@ -31,6 +31,7 @@ import {
   probeHealth,
 } from './adapters.js';
 import { readFirebaseDbStatus, queueFirestoreSync } from './firebase-db.js';
+import { loadUnifiedSchedules, saveUnifiedSchedules, fetchLiveAuthScheduler } from './schedules.js';
 import { advise, logDecision, readTaskEvidence } from './decide.js';
 import { evaluateAutoGate, shadowStats, DEFAULT_AUTO_GATE } from './auto-gate.js';
 import { readQuestions, pendingAnswers } from './questions.js';
@@ -1247,6 +1248,14 @@ export function startDashboard(ctx: Record<string, any>, port: number, refreshSe
         if (!user) return json(401, { ok: false, error: 'Cần đăng nhập' });
         return json(200, { ok: true, integrations: integrations.loadIntegrations() });
       }
+      if (pathname === '/api/admin/schedules' && req.method === 'GET') {
+        if (!user) return json(401, { ok: false, error: 'Cần đăng nhập' });
+        fetchLiveAuthScheduler(runDir).then((auth) => {
+          const schedules = loadUnifiedSchedules(runDir, ctx.cfg || {});
+          return json(200, { ok: true, schedules, auth: { online: auth.online, status: auth.status } });
+        }).catch((e) => json(500, { ok: false, error: e?.message || String(e) }));
+        return;
+      }
       if (pathname === '/api/admin/auth/status' && req.method === 'GET') {
         if (!user) return json(401, { ok: false, error: 'Cần đăng nhập' });
         http.get('http://127.0.0.1:3888/api/status', { timeout: 3000 }, (pRes) => {
@@ -1322,6 +1331,14 @@ export function startDashboard(ctx: Record<string, any>, port: number, refreshSe
             admin.auditLog(runDir, `allow-in-progress-${enabled ? 'on' : 'off'} user=${user}`);
             try { broadcastStateSnapshot(buildState(ctx), 'watch-policy'); } catch { /* next tick */ }
             return json(200, { ok: true, allowInProgress: enabled });
+          }
+          if (pathname === '/api/admin/schedules') {
+            saveUnifiedSchedules(runDir, o || {}, ctx.cfg || {}, { updatedBy: user }).then((r) => {
+              admin.auditLog(runDir, `save-schedules user=${user} authOnline=${r.authOnline}`);
+              try { broadcastStateSnapshot(buildState(ctx), 'schedules'); } catch { /* next tick */ }
+              return json(200, r);
+            }).catch((e) => json(400, { ok: false, error: e?.message || String(e) }));
+            return;
           }
           if (pathname === '/api/admin/probe') {
             // "Kiểm tra kết nối" before saving a bot: only 127.0.0.1, a valid port and a path starting with "/"

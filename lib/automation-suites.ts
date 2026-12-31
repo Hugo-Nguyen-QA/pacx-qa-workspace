@@ -12,6 +12,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { queueFirestoreSync } from './firebase-db.js';
+import { readJsonSafe, writeJsonAtomic } from './shared.js';
 
 export const STAGING_SITE_URLS: Record<string, Record<string, string>> = {
   SG: { storefront: 'https://www.sg.net/pacx/', portal: 'https://portal.sg.net/', api: 'https://www.sg.net/api' },
@@ -66,19 +67,6 @@ export function defaultStagingUrlForSite(site = 'SG', kind = 'storefront') {
 }
 
 const autoDir = (runDir) => path.join(runDir, 'state', 'automation');
-const readJsonSafe = (p: string, d: any = null): any => { try { return JSON.parse(fs.readFileSync(p, 'utf8')); } catch { return d; } };
-const writeJsonAtomic = (p, data) => {
-  fs.mkdirSync(path.dirname(p), { recursive: true });
-  const tmp = `${p}.${process.pid}.tmp`;
-  const body = JSON.stringify(data, null, 2) + '\n';
-  fs.writeFileSync(tmp, body);
-  try {
-    fs.renameSync(tmp, p);
-  } catch {
-    // Windows: rename can fail (EPERM/EBUSY) while a reader holds the target. Write in place, never leave the .tmp behind.
-    try { fs.writeFileSync(p, body); } finally { try { fs.unlinkSync(tmp); } catch { /* already gone */ } }
-  }
-};
 
 /** Deletes orphaned `*.tmp` files older than maxAgeMs left in a state dir by crashed writers. */
 export function sweepStaleTmp(dir, maxAgeMs = 10 * 60 * 1000) {

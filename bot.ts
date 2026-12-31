@@ -29,6 +29,7 @@ import { readTaskQuality } from './lib/quality.js';
 import { readAccount, createAccount } from './lib/admin.js';
 import { loadRegistry } from './lib/projects.js';
 import { runBackup, backupDue, recordBackup, DEFAULT_BACKUP } from './lib/backup.js';
+import { loadUnifiedSchedules, syncSchedulesFromFirestore } from './lib/schedules.js';
 import { notifyWindows } from './lib/alerts.js';
 import { generateAndSaveWeeklyReport, loadWeeklyReportConfig, shouldAutoUpdateWeeklyReport, syncDiscordChannelForWeek, verifyWeeklyTaskSheets } from './lib/weekly-report.js';
 import { readFirebaseDbStatus, checkFirestoreHealth, syncAllToFirestore, pullAllFromFirestore, previewStaleFirestoreData, pruneStaleFirestoreData, queueFirestoreSync, queueFirestoreDelete } from './lib/firebase-db.js';
@@ -1959,8 +1960,8 @@ async function autoOnce(site: string, opts: Record<string, any> = {}) {
   ]);
 }
 
-function inWatchWindow() {
-  const W = cfg.watch || {}; const { day, hour } = saigonParts();
+function inWatchWindow(override?: { days?: number[]; startHour?: number; endHour?: number }) {
+  const W = override || cfg.watch || {}; const { day, hour } = saigonParts();
   return (W.days || [1, 2, 3, 4, 5]).includes(day) && hour >= (W.startHour ?? 8) && hour < (W.endHour ?? 18);
 }
 
@@ -3174,7 +3175,11 @@ const rawSite = flag('site') || cfg.defaultSite;
 const parsedSites = String(rawSite).split(/[\s,]+/).filter(Boolean).map((s) => s.toUpperCase());
 const validSites = parsedSites.filter((s) => ['SG', 'MY', 'TH', 'PH'].includes(s));
 const site = validSites.length ? validSites.join(', ') : cfg.defaultSite;
-function backupOpts() { return { ...DEFAULT_BACKUP, ...(cfg.backup || {}) }; }
+function backupOpts() {
+  const liveCfg = readJson(path.join(HERE, 'config', 'bot.json'), cfg);
+  const ov = loadUnifiedSchedules(RUN, liveCfg).backup;
+  return { ...DEFAULT_BACKUP, ...(liveCfg.backup || {}), ...ov };
+}
 function backupPaths() {
   return { qaRoot: HERE, runDir: RUN, authRoot: cfg.authBot?.root || 'S:\\work-space\\pacx-auth-bot', trelloRoot: process.env.PACX_BOT_TRELLOBOT || 'S:\\work-space\\trello-claude-bot' };
 }
@@ -3223,7 +3228,8 @@ async function runWeeklyReportTick(opts: { liveSyncOnNewMsg?: boolean } = {}) {
   weeklyTickBusy = true;
   try {
     const liveCfg = readJson(path.join(HERE, 'config', 'bot.json'), cfg);
-    const wCfg = loadWeeklyReportConfig(liveCfg);
+    const wOv = loadUnifiedSchedules(RUN, liveCfg).weeklyReport;
+    const wCfg = loadWeeklyReportConfig({ ...liveCfg, weeklyReport: { ...(liveCfg.weeklyReport || {}), ...wOv } });
     if (!wCfg.enabled) return;
     const currentPath = path.join(DIRS.state, 'weekly-reports', 'current.json');
     const prev = readJson(currentPath, null);
@@ -3364,15 +3370,26 @@ if (cmd === 'run') {
   }, 45_000);
   weeklyTimer.unref?.();
   for (;;) {
+    await syncSchedulesFromFirestore(RUN, cfg).catch(() => {});
+    const liveSched = loadUnifiedSchedules(RUN, cfg);
     nightlyBackup();
-    if (cfg.watch?.taskOrchestration === true) {
-      if (inWatchWindow()) { try { const res = await autoOnce(site, { fromWatch: true }); if (res.length) summary(res); } catch (e) { log('watch', `error ${e.message}`); } }
+    if (liveSched.watch.taskOrchestration === true) {
+      if (inWatchWindow(liveSched.watch)) {
+        try {
+          const res = await autoOnce(site, {
+            fromWatch: true,
+            autoAi: liveSched.watch.autoResumeAi,
+            autoRetest: liveSched.watch.autoRetestAi,
+          });
+          if (res.length) summary(res);
+        } catch (e) { log('watch', `error ${e.message}`); }
+      }
       else log('watch', 'outside working hours, sleeping');
     }
     runScheduledAutomationTick();
     await runWeeklyReportTick().catch(() => {});
     fs.writeFileSync(wl, JSON.stringify({ pid: process.pid, at: Date.now() }));
-    await sleep(every);
+    await sleep(Math.max(5, liveSched.watch.intervalMinutes || 30) * 60e3);
   }
 } else if (cmd === 'doc-scan') {
   try {
