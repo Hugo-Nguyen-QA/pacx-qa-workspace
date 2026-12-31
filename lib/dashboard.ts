@@ -756,24 +756,17 @@ const IC = {
   play: SVG('<path d="M7 4v16l13-8z"/>'),
   trash: SVG('<path d="M3 6h18M8 6V4h8v2M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/>'),
 };
-const NAV_CORE = [
-  ['overview', 'Tổng quan', IC.overview, 'Chính'],
-  ['review', 'Chờ xử lý', IC.review],
-  ['tasks', 'Task & pipeline', IC.tasks],
-  ['automation', 'Automation', IC.run, 'Kiểm thử'],
-  ['report', 'Báo cáo', IC.report],
-  ['smoke', 'Smoke / Hồi quy', IC.smoke],
-  ['config', 'Cấu hình', IC.config, 'Quản trị'],
-];
-const NAV_MORE = [
-  ['trello', 'Trello', IC.trello],
-  ['auth', 'Auth & 2FA', IC.auth],
-  ['weekly-report', 'Báo cáo tuần', IC.doc],
+const NAV = [
+  ['overview', 'Hôm nay', IC.overview, 'Công việc'],
+  ['tasks', 'Task & Trello', IC.tasks],
   ['doc-plan', 'Xác nhận Doc', IC.doc],
-  ['office', 'Văn phòng 3D', IC.office],
-  ['bots', 'Bot đồng hành', IC.bots],
-  ['events', 'Sự kiện', IC.events],
-  ['cleanup', 'Dọn dẹp', IC.trash],
+  ['weekly-report', 'Báo cáo tuần', IC.report],
+  ['automation', 'Automation & Báo cáo', IC.run, 'Kiểm thử & Staging'],
+  ['smoke', 'Staging & Auth 2FA', IC.smoke],
+  ['office', 'Văn phòng 3D', IC.office, 'Hệ thống'],
+  ['events', 'Bot & Nhật ký', IC.bots],
+  ['cleanup', 'Dọn dẹp & Lưu trữ', IC.trash],
+  ['config', 'Cấu hình & Lịch chạy', IC.config],
 ];
 const navItemHtml = (item: string[]) => {
   const [id, label, icon, group] = item;
@@ -796,13 +789,7 @@ const PAGE = (refresh, uiLocation) => `<!doctype html><html lang="vi"><head><met
       <button type="button" class="nav-toggle" id="btnNavToggle" title="Thu gọn / Mở rộng thanh điều hướng" aria-label="Thu gọn / Mở rộng thanh điều hướng"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"/></svg></button>
     </div>
     <nav class="nav-list" role="tablist">
-      ${NAV_CORE.map(navItemHtml).join('\n      ')}
-      <details class="nav-more" id="navMore">
-        <summary class="nav-more-sum"><span class="nav-more-chev" aria-hidden="true">▸</span><span class="nav-label">Mở rộng (${NAV_MORE.length})</span></summary>
-        <div class="nav-more-list">
-          ${NAV_MORE.map(navItemHtml).join('\n          ')}
-        </div>
-      </details>
+      ${NAV.map(navItemHtml).join('\n      ')}
     </nav>
     <div class="nav-health" id="navHealth" aria-label="Tình trạng 4 bot"></div>
   </aside>
@@ -854,28 +841,31 @@ const PAGE = (refresh, uiLocation) => `<!doctype html><html lang="vi"><head><met
           <aside class="office-side"><div id="officeInspector"></div><div class="side-title">Agent trong văn phòng</div><div id="officeRoster" class="roster"></div></aside>
         </div>
       </section>
-      <section class="sec" id="sec-tasks" data-title="Task & pipeline">
-        <div class="card">
-          <div class="card-h"><h2>Tầng văn phòng 2D: hiển thị trạng thái task</h2></div>
-          <form class="floor-run" id="runForm" onsubmit="return false">
-            <span class="muted small" style="flex:1">Chế độ Console (Automation · Hiển thị · Cấu hình · Dọn dẹp): giao &amp; chạy test task qua <b>trello-claude-bot (:3000)</b> và <b>Claude CLI</b> (<code>/qa-run</code> tại <code>S:\\JOB\\PACX\\PACX</code>).</span>
-            <label class="floor-toggle"><input type="checkbox" id="showClosed"> hiện task đã xong</label>
-          </form>
-          <div id="floorMsg" class="floor-msg" hidden></div>
-          <div id="floor" class="floor"></div>
+      <section class="sec" id="sec-tasks" data-title="Task & Trello">
+        <div id="tasksTop"></div>
+        <div id="tasksFloorWrap">
+          <div class="card">
+            <div class="card-h"><h2>Tầng văn phòng 2D: hiển thị trạng thái task</h2></div>
+            <form class="floor-run" id="runForm" onsubmit="return false">
+              <span class="muted small" style="flex:1">Chế độ Console (Automation · Hiển thị · Cấu hình · Dọn dẹp): giao &amp; chạy test task qua <b>trello-claude-bot (:3000)</b> và <b>Claude CLI</b> (<code>/qa-run</code> tại <code>S:\\JOB\\PACX\\PACX</code>).</span>
+              <label class="floor-toggle"><input type="checkbox" id="showClosed"> hiện task đã xong</label>
+            </form>
+            <div id="floorMsg" class="floor-msg" hidden></div>
+            <div id="floor" class="floor"></div>
+          </div>
         </div>
         <div id="tasksExtra"></div>
       </section>
-      <section class="sec" id="sec-automation" data-title="Automation (chạy test)"></section>
+      <section class="sec" id="sec-automation" data-title="Automation & Báo cáo"></section>
       <section class="sec" id="sec-report" data-title="Báo cáo test"></section>
       <section class="sec" id="sec-weekly-report" data-title="Báo cáo tuần (T2–T6)"></section>
-      <section class="sec" id="sec-smoke" data-title="Smoke / Hồi quy"></section>
+      <section class="sec" id="sec-smoke" data-title="Staging & Auth 2FA"></section>
       <section class="sec" id="sec-auth" data-title="Auth"></section>
       <section class="sec" id="sec-trello" data-title="Trello"></section>
-      <section class="sec" id="sec-events" data-title="Sự kiện"></section>
+      <section class="sec" id="sec-events" data-title="Bot & Nhật ký"></section>
       <section class="sec" id="sec-bots" data-title="Bot đồng hành"></section>
       <section class="sec" id="sec-cleanup" data-title="Dọn dẹp &amp; Lưu trữ"></section>
-      <section class="sec" id="sec-config" data-title="Cấu hình dự án và bot"><div id="cfgRoot"></div></section>
+      <section class="sec" id="sec-config" data-title="Cấu hình & Lịch chạy"><div id="cfgRoot"></div></section>
     </main>
   </div>
 </div>
